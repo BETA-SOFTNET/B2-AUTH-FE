@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: ghcr.io/betasoftnet-png/b2auth-fe
+  IMAGE_NAME: ghcr.io/beta-softnet/b2auth-fe
 
 jobs:
   build-and-deploy:
