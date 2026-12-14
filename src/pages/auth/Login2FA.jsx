@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '../../context/AppContext';
+import B2AuthPrompt from '../../components/B2AuthPrompt';
+import { startB2AuthChallenge } from '../../services/b2authPush';
 import authLogo from '../../assets/auth2.png';
 import cliksBusinessLogo from '../../assets/cliks-business.png';
 import cliksLogo from '../../assets/cliks.png';
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 
 const Login2FA = () => {
+  const [b2authChallenge, setB2authChallenge] = useState(null);
 
   const {
     view, setView, customAlert, setCustomAlert, accounts, setAccounts,
@@ -188,6 +191,29 @@ const Login2FA = () => {
                   </div>
                 </form>
               )}
+              <div style={{ marginTop: 16, textAlign: 'center' }}>
+                {!b2authChallenge ? (
+                  <button
+                    type="button"
+                    className="link-btn"
+                    onClick={async () => {
+                      const uid = formData?.userId || 0;
+                      const ch = await startB2AuthChallenge(window.location.origin, uid, navigator.userAgent, 'LAPTOP');
+                      setB2authChallenge(ch);
+                    }}
+                  >
+                    Approve with Trusted Device (Tap Yes)
+                  </button>
+                ) : (
+                  <B2AuthPrompt
+                    apiBaseUrl={window.location.origin}
+                    challenge={b2authChallenge}
+                    onApproved={() => setB2authChallenge(null)}
+                    onDenied={() => setB2authChallenge(null)}
+                    onExpired={() => setB2authChallenge(null)}
+                  />
+                )}
+              </div>
             </div>
     </>
   );
