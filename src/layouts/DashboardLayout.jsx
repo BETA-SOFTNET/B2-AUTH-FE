@@ -180,7 +180,7 @@ const DashboardLayout = () => {
                       </button>
                       <button className="action-item-btn" onClick={handleSignOutAll}>
                         <LogOut size={18} />
-                        <span>Sign out of all accounts</span>
+                        <span>Sign out of all accounts sridharannnnnnnnn</span>
                       </button>
                     </div>
 
