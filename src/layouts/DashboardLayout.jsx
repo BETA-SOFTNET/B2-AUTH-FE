@@ -141,7 +141,7 @@ const DashboardLayout = () => {
                           )}
                         </div>
                       </div>
-                      <button className="manage-link" onClick={handleProfileClick}>Manage your Account on the b2 auth</button>
+                      <button className="manage-link" onClick={handleProfileClick}>Manage your Account</button>
                     </div>
 
                     <div className="other-accounts-section">
