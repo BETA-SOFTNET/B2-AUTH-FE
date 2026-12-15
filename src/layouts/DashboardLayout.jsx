@@ -73,7 +73,7 @@ const DashboardLayout = () => {
                 className={`navbar-pill-item ${currentTab === 'dashboard' ? 'active' : ''}`}
                 onClick={() => navigate('/dashboard')}
               >
-                Dashboard
+                Dashboard sridharan
               </button>
               <button
                 className={`navbar-pill-item ${currentTab === 'security' ? 'active' : ''}`}
