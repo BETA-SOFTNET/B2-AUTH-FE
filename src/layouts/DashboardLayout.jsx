@@ -217,13 +217,7 @@ const DashboardLayout = () => {
                 return <Mail size={16} />;
               };
 
-              const activeClaims = accessToken ? parseJwtClaims(accessToken) : null;
-  const activeIdentity = profileData || (activeClaims ? { userId: activeClaims.userId, email: activeClaims.sub } : null);
-  const displayFirstName = profileData?.firstName ?? formData.firstName;
-  const displayLastName = profileData?.lastName ?? formData.lastName;
-  const displayEmail = profileData?.email || formData.identifier;
-
-  return (
+              return (
                 <button
                   key={category}
                   className={`sidebar-item ${isActive ? 'active' : ''}`}

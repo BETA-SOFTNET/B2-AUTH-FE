@@ -3350,6 +3350,23 @@ function App() {
     }
   };
 
+  useEffect(() => {
+    if (isAuthInitializing || loginInFlightRef.current || selectAccountInFlightRef.current) {
+      return;
+    }
+    if (
+      !oauthParamsRef.current?.clientId &&
+      view === 'dashboard' &&
+      accessToken &&
+      !isTokenStrictlyExpired(accessToken) &&
+      !DASHBOARD_ROUTES.has(location.pathname) &&
+      !LEGAL_ROUTES.has(location.pathname) &&
+      location.pathname !== '/verification-complete'
+    ) {
+      navigate('/dashboard', { replace: true });
+    }
+  }, [accessToken, isAuthInitializing, location.pathname, navigate, view]);
+
   if (view === 'legal-privacy' || view === 'legal-terms') {
     return (
       <LegalPage
@@ -3496,22 +3513,6 @@ function App() {
   }
 
 
-  useEffect(() => {
-    if (isAuthInitializing || loginInFlightRef.current || selectAccountInFlightRef.current) {
-      return;
-    }
-    if (
-      !oauthParamsRef.current?.clientId &&
-      view === 'dashboard' &&
-      accessToken &&
-      !isTokenStrictlyExpired(accessToken) &&
-      !DASHBOARD_ROUTES.has(location.pathname) &&
-      !LEGAL_ROUTES.has(location.pathname) &&
-      location.pathname !== '/verification-complete'
-    ) {
-      navigate('/dashboard', { replace: true });
-    }
-  }, [accessToken, isAuthInitializing, location.pathname, navigate, view]);
 
   const contextValue = {
     AuthenticatorCode, PasswordRequirements, API_BASE, accessToken, accounts, confirmedSignedInKeys, isAuthInitializing, addAuthMode, authenticatorAccounts,
