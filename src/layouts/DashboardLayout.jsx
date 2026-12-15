@@ -176,7 +176,7 @@ const DashboardLayout = () => {
                     <div className="switcher-actions-list">
                       <button className="action-item-btn" onClick={handleAddAccount}>
                         <Plus size={18} />
-                        <span>Add another account to the b2 auth</span>
+                        <span>Add another account</span>
                       </button>
                       <button className="action-item-btn" onClick={handleSignOutAll}>
                         <LogOut size={18} />
