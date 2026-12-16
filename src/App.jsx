@@ -678,6 +678,7 @@ function App() {
         isPrimary,
         mailboxes: Array.isArray(sourceProfile?.mailboxes) ? sourceProfile.mailboxes : null,
         profile: sourceProfile,
+        apiBase: API_BASE,
       });
 
       if (changed) {

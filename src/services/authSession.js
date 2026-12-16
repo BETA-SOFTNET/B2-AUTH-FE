@@ -1108,6 +1108,7 @@ export function createAuthSessionManager({
           role: data.role ?? userData?.role,
           onboarded: data.onboarded ?? userData?.onboarded,
           mailboxes: data.mailboxes ?? userData?.mailboxes,
+          ...('profilePictureUrl' in data ? { profilePictureUrl: data.profilePictureUrl || null } : {}),
         };
 
         if (userData && !doesTokenMatchAccount(data.accessToken, userData, storedAccounts)) {

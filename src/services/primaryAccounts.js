@@ -3,14 +3,62 @@ const normalizeEmail = (value) => (typeof value === 'string' ? value.trim().toLo
 export function resolveProfileAvatarUrl(rawUrl, apiBase = '') {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
   const trimmed = rawUrl.trim();
-  if (!trimmed) return '';
-  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
-  if (trimmed.startsWith('/')) {
+  if (!trimmed || /^(null|undefined|none|n\/a)$/i.test(trimmed)) return '';
+  if (/^https?:\/\/\S+$/i.test(trimmed)) return trimmed;
+  if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(trimmed) || /^blob:/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
     const cleanBase = typeof apiBase === 'string' ? apiBase.trim().replace(/\/+$/, '') : '';
     const origin = cleanBase.replace(/\/api$/i, '');
     return origin ? `${origin}${trimmed}` : trimmed;
   }
-  return trimmed;
+  return '';
+}
+
+export function getAvatarInitial({ firstName, fullName, name, email, username } = {}) {
+  const candidates = [firstName, fullName, name, email, username];
+  for (const value of candidates) {
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (trimmed) {
+        return trimmed[0].toUpperCase();
+      }
+    }
+  }
+  return 'U';
+}
+
+export function resolveActiveHeaderAvatar({
+  profileData = null,
+  accounts = [],
+  accessToken = '',
+  activeIdentity = null,
+  apiBase = '',
+} = {}) {
+  const hasProfilePictureField = Boolean(
+    profileData && Object.prototype.hasOwnProperty.call(profileData, 'profilePictureUrl')
+  );
+  let rawUrl = hasProfilePictureField ? profileData.profilePictureUrl : undefined;
+
+  if (!hasProfilePictureField && Array.isArray(accounts)) {
+    const matched = accounts.find((acc) => {
+      if (!acc) return false;
+      if (accessToken && acc.token === accessToken) return true;
+      if (!activeIdentity) return false;
+      const accId = acc.userData?.userId ?? acc.userData?.id ?? null;
+      const activeId = activeIdentity.userId ?? activeIdentity.id ?? null;
+      if (accId != null && activeId != null) {
+        return Number(accId) === Number(activeId);
+      }
+      const accEmail = normalizeEmail(acc.userData?.email);
+      const activeEmail = normalizeEmail(activeIdentity.email);
+      return Boolean(accEmail && activeEmail && accEmail === activeEmail);
+    });
+    rawUrl = matched?.userData?.profilePictureUrl;
+  }
+
+  return resolveProfileAvatarUrl(rawUrl, apiBase);
 }
 
 export function resolvePrimaryStatusFromApi(userOrProfile = null, emailsList = []) {
@@ -19,7 +67,7 @@ export function resolvePrimaryStatusFromApi(userOrProfile = null, emailsList = [
 
 export function syncPrimaryStatusInAccounts(
   accounts = [],
-  { userId = null, email = '', isPrimary = false, mailboxes = null, profile = null } = {}
+  { userId = null, email = '', isPrimary = false, mailboxes = null, profile = null, apiBase = '' } = {}
 ) {
   if (!Array.isArray(accounts) || accounts.length === 0) {
     return { accounts: Array.isArray(accounts) ? accounts : [], changed: false, updatedActiveUserData: null };
@@ -56,10 +104,13 @@ export function syncPrimaryStatusInAccounts(
     const nextFirstName = profile?.firstName ?? userData.firstName;
     const nextLastName = profile?.lastName ?? userData.lastName;
     const nextAccountType = profile?.accountType ?? userData.accountType;
-    const rawPictureUrl = profile?.profilePictureUrl ?? userData.profilePictureUrl;
-    const nextPictureUrl = typeof rawPictureUrl === 'string' && rawPictureUrl.startsWith('/api/')
-      ? `https://api.bnxmail.com${rawPictureUrl}`
-      : rawPictureUrl;
+    const hasProfilePictureField = Boolean(
+      profile && Object.prototype.hasOwnProperty.call(profile, 'profilePictureUrl')
+    );
+    const rawPictureUrl = hasProfilePictureField ? profile.profilePictureUrl : userData.profilePictureUrl;
+    const nextPictureUrl = rawPictureUrl
+      ? (apiBase ? resolveProfileAvatarUrl(rawPictureUrl, apiBase) : rawPictureUrl)
+      : (hasProfilePictureField ? null : userData.profilePictureUrl);
     const nextMailboxes = Array.isArray(mailboxes)
       ? mailboxes
       : Array.isArray(profile?.mailboxes)
@@ -189,11 +240,11 @@ export function resolvePrimaryAccountsForUser({
       emailName,
       email: displayEmail,
     });
+    const hasProfilePicField = Boolean(
+      profileData && Object.prototype.hasOwnProperty.call(profileData, 'profilePictureUrl')
+    );
     const avatarUrl = resolveProfileAvatarUrl(
-      (() => {
-        const u = profileData?.profilePictureUrl || linkedUserData?.profilePictureUrl;
-        return typeof u === 'string' && u.startsWith('/api/') ? `https://api.bnxmail.com${u}` : u;
-      })(),
+      hasProfilePicField ? profileData.profilePictureUrl : linkedUserData?.profilePictureUrl,
       apiBase
     );
     const isCurrent = Boolean(

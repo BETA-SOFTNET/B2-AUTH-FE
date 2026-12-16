@@ -4,6 +4,11 @@ import { Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAppContext } from '../context/AppContext';
 import { buildOAuthSearchString, isSameAccountEntry, parseJwtClaims } from '../services/authSession';
 import {
+  getAvatarInitial,
+  resolveActiveHeaderAvatar,
+  resolveProfileAvatarUrl,
+} from '../services/primaryAccounts';
+import {
   LayoutDashboard, Mail, ShieldCheck, LogOut,
   CheckCircle, Building, Briefcase, Plus, ChevronRight, ChevronDown, User,Check, X, RefreshCw
 } from 'lucide-react';
@@ -14,6 +19,7 @@ import b2authLogo from '../assets/B2Auth (1).png';
 
 const DashboardLayout = () => {
   const {
+    API_BASE,
     profileData, redirectUri, handleLogout, handleAddAccount, isAuthInitializing,
     topbarRightRef, showAccountSwitcher, setShowAccountSwitcher, accounts,
     handleSwitchAccount, handleProfileClick, sidebarCategory, setSidebarCategory,
@@ -36,12 +42,33 @@ const DashboardLayout = () => {
 
   // Enable animation after initial mount so reloading on /security or /settings doesn't produce an unwanted flash
   const [hasMounted, setHasMounted] = React.useState(false);
+  const [failedAvatars, setFailedAvatars] = React.useState({});
   useEffect(() => {
     const timer = setTimeout(() => {
       setHasMounted(true);
     }, 50);
     return () => clearTimeout(timer);
   }, []);
+
+  const markAvatarFailed = (cacheKey) => {
+    if (!cacheKey) return;
+    setFailedAvatars((prev) => (prev[cacheKey] ? prev : { ...prev, [cacheKey]: true }));
+  };
+
+  const renderAvatarContent = (avatarUrl, cacheKey, initial) => {
+    const canShowImage = Boolean(avatarUrl && !failedAvatars[cacheKey]);
+    if (!canShowImage) {
+      return initial;
+    }
+    return (
+      <img
+        src={avatarUrl}
+        alt=""
+        className="avatar-img-cover"
+        onError={() => markAvatarFailed(cacheKey)}
+      />
+    );
+  };
 
   if (isAuthInitializing && !accessToken) {
     return (
@@ -56,6 +83,23 @@ const DashboardLayout = () => {
   const displayFirstName = profileData?.firstName ?? formData.firstName;
   const displayLastName = profileData?.lastName ?? formData.lastName;
   const displayEmail = profileData?.email || formData.identifier;
+  const activeAccountCacheId =
+    activeIdentity?.userId ?? activeIdentity?.id ?? displayEmail ?? accessToken ?? 'active';
+  const activeAvatarUrl = resolveActiveHeaderAvatar({
+    profileData,
+    accounts,
+    accessToken,
+    activeIdentity,
+    apiBase: API_BASE,
+  });
+  const activeAvatarCacheKey = `${activeAccountCacheId}::${activeAvatarUrl}`;
+  const activeAvatarInitial = getAvatarInitial({
+    firstName: displayFirstName,
+    fullName: profileData?.fullName,
+    name: profileData?.name,
+    email: displayEmail,
+    username: profileData?.username,
+  });
 
   return (
       <div className={`dashboard-container ${!isDashboard ? 'no-sidebar' : ''} ${hasMounted ? 'sidebar-animated' : 'no-transition'}`}>
@@ -104,15 +148,7 @@ const DashboardLayout = () => {
                 onClick={() => setShowAccountSwitcher(!showAccountSwitcher)}
               >
                 <div className="avatar-circle-elite">
-                  {profileData?.profilePictureUrl ? (
-                    <img
-                      src={profileData.profilePictureUrl}
-                      alt={displayFirstName || 'User'}
-                      style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }}
-                    />
-                  ) : (
-                    displayFirstName?.[0] || displayEmail?.[0]?.toUpperCase() || 'U'
-                  )}
+                  {renderAvatarContent(activeAvatarUrl, activeAvatarCacheKey, activeAvatarInitial)}
                 </div>
                 <span className="profile-display-name">
                   {displayFirstName ? `${displayFirstName} ${displayLastName || ''}`.trim() : (displayEmail || 'User')}
@@ -133,7 +169,7 @@ const DashboardLayout = () => {
                   <div className="switcher-panel animate-scale-in">
                     <div className="current-account-banner">
                       <div className="banner-avatar">
-                        {displayFirstName?.[0] || displayEmail?.[0]?.toUpperCase() || 'U'}
+                        {renderAvatarContent(activeAvatarUrl, activeAvatarCacheKey, activeAvatarInitial)}
                       </div>
                       <div className="banner-info">
                         <div className="banner-name">{displayFirstName} {displayLastName}</div>
@@ -154,14 +190,25 @@ const DashboardLayout = () => {
                     </div>
 
                     <div className="other-accounts-section">
-                      {accounts.filter(a => !(a.token === accessToken || (activeIdentity && isSameAccountEntry(a, activeIdentity)))).map(account => (
+                      {accounts.filter(a => !(a.token === accessToken || (activeIdentity && isSameAccountEntry(a, activeIdentity)))).map(account => {
+                        const rowAccountId = account.userData?.userId ?? account.userData?.email ?? 'account';
+                        const rowAvatarUrl = resolveProfileAvatarUrl(account.userData?.profilePictureUrl, API_BASE);
+                        const rowAvatarCacheKey = `${rowAccountId}::${rowAvatarUrl}`;
+                        const rowInitial = getAvatarInitial({
+                          firstName: account.userData?.firstName,
+                          fullName: account.userData?.fullName,
+                          name: account.userData?.name,
+                          email: account.userData?.email,
+                          username: account.userData?.username,
+                        });
+                        return (
                         <div
                           key={account.userData?.userId || account.userData?.email}
                           className="account-row"
                           onClick={() => handleSwitchAccount(account)}
                         >
                           <div className="row-avatar">
-                            {account.userData?.firstName?.[0] || account.userData?.email?.[0]?.toUpperCase() || 'U'}
+                            {renderAvatarContent(rowAvatarUrl, rowAvatarCacheKey, rowInitial)}
                           </div>
                           <div className="row-info">
                             <div className="row-name">{account.userData?.firstName} {account.userData?.lastName}</div>
@@ -179,7 +226,8 @@ const DashboardLayout = () => {
                             </div>
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     <div className="switcher-actions-list">
