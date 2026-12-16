@@ -49,6 +49,7 @@ import SignupPasswordSetup from './pages/signup/SignupPasswordSetup';
 import { AppContext } from './context/AppContext';
 
 import authLogo from './assets/auth2.png';
+import b2authLogo from './assets/B2Auth (1).png';
 import cliksBusinessLogo from './assets/cliks-business.png';
 import cliksLogo from './assets/cliks.png';
 import bitToolLogo from './assets/BIT-TOOL-2.png';
@@ -3400,7 +3401,7 @@ function App() {
         <header className="dashboard-topbar">
           <div className="topbar-left">
             <div className="navbar-brand">
-              <img src={authLogo} alt="B2Auth" className="navbar-logo-img" />
+              <img src={b2authLogo} alt="B2Auth" className="navbar-logo-img" />
               <span className="brand-text">B2Auth</span>
             </div>
           </div>
