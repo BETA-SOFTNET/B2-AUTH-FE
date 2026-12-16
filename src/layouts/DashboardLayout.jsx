@@ -384,7 +384,7 @@ const DashboardLayout = () => {
                   <X size={20} />
                 </button>
               </div>
-              <form onSubmit={handleVerifyGst} className="auth-modal-body">
+              <form onSubmit={handleVerifyGst} className="auth-modal-body" noValidate>
                 <p style={{ fontSize: '14px', color: 'var(--text-secondary)', marginBottom: '24px', textAlign: 'center' }}>
                   Please verify your active GSTIN to secure and upgrade this email as your primary business account.
                 </p>
@@ -394,16 +394,28 @@ const DashboardLayout = () => {
                     type="text"
                     placeholder="e.g. 22AAAAA0000A1Z5"
                     value={gstData.gstin}
-                    onChange={e => setGstData({ ...gstData, gstin: e.target.value.toUpperCase() })}
+                    onChange={e => {
+                      setGstData({ ...gstData, gstin: e.target.value.toUpperCase() });
+                      if (error) setError('');
+                    }}
+                    disabled={loading}
                     required
-                    style={{ width: '100%', padding: '12px 16px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '14px', textTransform: 'uppercase' }}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: '12px 16px', borderRadius: '8px', border: '1px solid var(--border)', fontSize: '14px', textTransform: 'uppercase' }}
                   />
                 </div>
-                {error && <div className="error-message" style={{ color: 'red', marginBottom: '16px', backgroundColor: '#fee2e2', padding: '10px', borderRadius: '4px', fontSize: '13px' }}>{error}</div>}
+                {error && (
+                  <div
+                    className="error-message gst-modal-error"
+                    role="alert"
+                    style={{ color: 'red', marginBottom: '16px', backgroundColor: '#fee2e2', padding: '10px', borderRadius: '4px', fontSize: '13px' }}
+                  >
+                    {error}
+                  </div>
+                )}
                 <button
                   type="submit"
                   className="action-btn primary-solid"
-                  disabled={loading || !gstData.gstin}
+                  disabled={loading}
                   style={{ width: '100%', padding: '12px', fontSize: '15px', fontWeight: '600' }}
                 >
                   {loading ? <RefreshCw className="spin" size={18} /> : "Verify GSTIN"}

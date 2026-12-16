@@ -110,6 +110,12 @@ import {
   sendForgotPasswordOtp,
   verifyForgotPasswordOtp,
 } from './services/forgotPassword';
+import {
+  GST_ERROR_MESSAGES,
+  formatGstinVerificationError,
+  validateGstinFormat,
+  verifyGstinRequest,
+} from './services/gstVerification';
 
 const AuthenticatorCode = ({ secret }) => {
   const [code, setCode] = useState('000000');
@@ -299,6 +305,7 @@ function App() {
   const authAccountsReqSeqRef = useRef(0);
   const authAccountsInFlightRef = useRef({ token: '', promise: null });
   const disable2FAInFlightRef = useRef(false);
+  const gstVerifyInFlightRef = useRef(false);
   const profileReqSeqRef = useRef(0);
   const revokeExternalInFlightRef = useRef(new Set());
   const externalSessionsReqSeqRef = useRef(0);
@@ -453,6 +460,7 @@ function App() {
     authAccountsReqSeqRef.current += 1;
     authAccountsInFlightRef.current = { token: '', promise: null };
     disable2FAInFlightRef.current = false;
+    gstVerifyInFlightRef.current = false;
     profileReqSeqRef.current += 1;
     revokeExternalInFlightRef.current.clear();
     externalSessionsReqSeqRef.current += 1;
@@ -1417,6 +1425,7 @@ function App() {
 
   const handleBusinessTypeSelect = (type) => {
     setShowBusinessTypeModal(false);
+    setError('');
     if (type === 'Sole Proprietorship') {
       setGstData({ gstin: '', emailId: businessTypeData.emailId });
       setShowGstModal(true);
@@ -1428,26 +1437,75 @@ function App() {
   };
 
   const handleVerifyGst = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    try {
-      const res = await axios.post(
-        `${API_BASE}/verification/verify-gst/${gstData.emailId}`,
-        { gstin: gstData.gstin },
-        { headers: { Authorization: `Bearer ${accessToken}` } }
-      );
-      if (res.data.success) {
-        setShowGstModal(false);
-        showAlert("GSTIN verified successfully. Email is now primary.");
-        await fetchEmails(accessToken);
-        setProfileData((prev) => (prev ? { ...prev, isPrimary: true } : prev));
-        syncAuthenticatedAccountMetadata(accessToken, {
-          profile: profileData ? { ...profileData, isPrimary: true } : { isPrimary: true },
-        });
+    if (e && e.preventDefault) e.preventDefault();
+    if (gstVerifyInFlightRef.current) {
+      return { success: false, inFlight: true };
+    }
+
+    const validation = validateGstinFormat(gstData.gstin);
+    if (!validation.valid) {
+      setError(validation.error);
+      return { success: false, error: validation.error };
+    }
+
+    let tokenToUse = authManager.getActiveAccessToken() || accessToken;
+    if (!tokenToUse) {
+      try {
+        const activeUser = authManager.getActiveUserData() || profileData;
+        const activeRefresh = authManager.getActiveRefreshToken();
+        if (activeUser && activeRefresh) {
+          const refreshed = await authManager.ensureValidAccessTokenForAccount({
+            token: '',
+            refreshToken: activeRefresh,
+            userData: activeUser,
+          });
+          tokenToUse = refreshed?.accessToken || '';
+        }
+      } catch {
+        tokenToUse = '';
       }
+    }
+
+    if (!tokenToUse) {
+      setError(GST_ERROR_MESSAGES.AUTH_FAILURE);
+      return { success: false, error: GST_ERROR_MESSAGES.AUTH_FAILURE };
+    }
+
+    if (gstData.emailId == null || String(gstData.emailId).trim() === '') {
+      setError(GST_ERROR_MESSAGES.SERVICE_UNAVAILABLE);
+      return { success: false, error: GST_ERROR_MESSAGES.SERVICE_UNAVAILABLE };
+    }
+
+    gstVerifyInFlightRef.current = true;
+    setLoading(true);
+    setError('');
+    setGstData((prev) => ({ ...prev, gstin: validation.normalized }));
+    try {
+      const data = await verifyGstinRequest({
+        axiosInstance: axios,
+        apiBase: API_BASE,
+        emailId: gstData.emailId,
+        gstin: validation.normalized,
+        accessToken: tokenToUse,
+      });
+
+      const latestToken = authManager.getActiveAccessToken() || tokenToUse;
+      setShowGstModal(false);
+      showAlert(data?.message || 'GSTIN verified successfully. Email is now primary.');
+      await fetchEmails(latestToken);
+      setProfileData((prev) => (prev ? { ...prev, isPrimary: true } : prev));
+      syncAuthenticatedAccountMetadata(latestToken, {
+        profile: profileData ? { ...profileData, isPrimary: true } : { isPrimary: true },
+      });
+      return { success: true };
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to verify GSTIN');
+      const errMsg = formatGstinVerificationError(err);
+      if (errMsg) {
+        setError(errMsg);
+      }
+      return { success: false, error: errMsg };
     } finally {
+      gstVerifyInFlightRef.current = false;
       setLoading(false);
     }
   };
