@@ -104,7 +104,15 @@ const DashboardLayout = () => {
                 onClick={() => setShowAccountSwitcher(!showAccountSwitcher)}
               >
                 <div className="avatar-circle-elite">
-                  {displayFirstName?.[0] || displayEmail?.[0]?.toUpperCase() || 'U'}
+                  {profileData?.profilePictureUrl ? (
+                    <img
+                      src={profileData.profilePictureUrl}
+                      alt={displayFirstName || 'User'}
+                      style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    displayFirstName?.[0] || displayEmail?.[0]?.toUpperCase() || 'U'
+                  )}
                 </div>
                 <span className="profile-display-name">
                   {displayFirstName ? `${displayFirstName} ${displayLastName || ''}`.trim() : (displayEmail || 'User')}
