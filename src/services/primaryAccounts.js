@@ -14,12 +14,6 @@ export function resolveProfileAvatarUrl(rawUrl, apiBase = '') {
 }
 
 export function resolvePrimaryStatusFromApi(userOrProfile = null, emailsList = []) {
-  if (Array.isArray(emailsList) && emailsList.some((item) => item?.isPrimary === true)) {
-    return true;
-  }
-  if (Array.isArray(userOrProfile?.mailboxes) && userOrProfile.mailboxes.some((mb) => mb?.isPrimary === true)) {
-    return true;
-  }
   return userOrProfile?.isPrimary === true;
 }
 
