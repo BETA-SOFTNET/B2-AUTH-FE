@@ -56,7 +56,10 @@ export function syncPrimaryStatusInAccounts(
     const nextFirstName = profile?.firstName ?? userData.firstName;
     const nextLastName = profile?.lastName ?? userData.lastName;
     const nextAccountType = profile?.accountType ?? userData.accountType;
-    const nextPictureUrl = profile?.profilePictureUrl ?? userData.profilePictureUrl;
+    const rawPictureUrl = profile?.profilePictureUrl ?? userData.profilePictureUrl;
+    const nextPictureUrl = typeof rawPictureUrl === 'string' && rawPictureUrl.startsWith('/api/')
+      ? `https://api.bnxmail.com${rawPictureUrl}`
+      : rawPictureUrl;
     const nextMailboxes = Array.isArray(mailboxes)
       ? mailboxes
       : Array.isArray(profile?.mailboxes)
@@ -187,7 +190,10 @@ export function resolvePrimaryAccountsForUser({
       email: displayEmail,
     });
     const avatarUrl = resolveProfileAvatarUrl(
-      profileData?.profilePictureUrl || linkedUserData?.profilePictureUrl,
+      (() => {
+        const u = profileData?.profilePictureUrl || linkedUserData?.profilePictureUrl;
+        return typeof u === 'string' && u.startsWith('/api/') ? `https://api.bnxmail.com${u}` : u;
+      })(),
       apiBase
     );
     const isCurrent = Boolean(
