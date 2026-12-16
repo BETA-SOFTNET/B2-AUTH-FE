@@ -102,7 +102,7 @@ const EmailsTab = () => {
                 </div>
               </div>
               <div className="admin-primary-card-trailing">
-                {email.isPrimary ? (
+                {profileData?.isPrimary === true && email.isPrimary ? (
                   <span className="admin-primary-badge">
                     <Crown size={14} /> Primary
                   </span>
