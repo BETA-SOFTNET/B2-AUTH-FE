@@ -215,6 +215,10 @@ export function resolvePrimaryAccountsForUser({
     });
   };
 
+  if (profileData?.isPrimary !== true) {
+    return [];
+  }
+
   // 1. Primary mail account(s) from /api/emails/list (same authoritative source as Admin section)
   for (const item of emailsArray) {
     if (item?.isPrimary === true && item?.email) {
