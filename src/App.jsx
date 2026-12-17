@@ -116,6 +116,11 @@ import {
   validateGstinFormat,
   verifyGstinRequest,
 } from './services/gstVerification';
+import {
+  INITIAL_PASSWORD_FORM,
+  submitChangePasswordRequest,
+  validateChangePasswordForm,
+} from './services/changePassword';
 
 const AuthenticatorCode = ({ secret }) => {
   const [code, setCode] = useState('000000');
@@ -305,6 +310,7 @@ function App() {
   const authAccountsReqSeqRef = useRef(0);
   const authAccountsInFlightRef = useRef({ token: '', promise: null });
   const disable2FAInFlightRef = useRef(false);
+  const changePasswordInFlightRef = useRef(false);
   const gstVerifyInFlightRef = useRef(false);
   const profileReqSeqRef = useRef(0);
   const revokeExternalInFlightRef = useRef(new Set());
@@ -460,6 +466,7 @@ function App() {
     authAccountsReqSeqRef.current += 1;
     authAccountsInFlightRef.current = { token: '', promise: null };
     disable2FAInFlightRef.current = false;
+    changePasswordInFlightRef.current = false;
     gstVerifyInFlightRef.current = false;
     profileReqSeqRef.current += 1;
     revokeExternalInFlightRef.current.clear();
@@ -1824,22 +1831,41 @@ function App() {
     }
   };
 
-  const handleChangePassword = async () => {
+  const handleChangePassword = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (changePasswordInFlightRef.current) {
+      return { success: false, inFlight: true };
+    }
+
+    const validation = validateChangePasswordForm(passwordForm);
+    if (!validation.valid) {
+      setError(validation.error);
+      return { success: false, error: validation.error };
+    }
+
+    const tokenToUse = authManager.getActiveAccessToken() || accessToken;
+    changePasswordInFlightRef.current = true;
     setLoading(true);
     setError('');
     try {
-      await axios.post(`${API_BASE}/auth/change-password`, {
+      const data = await submitChangePasswordRequest({
+        axiosInstance: axios,
+        apiBase: API_BASE,
+        accessToken: tokenToUse,
         oldPassword: passwordForm.oldPassword,
-        newPassword: passwordForm.newPassword
-      }, {
-        headers: { Authorization: `Bearer ${accessToken}` }
+        newPassword: passwordForm.newPassword,
+        confirmPassword: passwordForm.confirmPassword,
       });
       setShowChangePasswordModal(false);
-      setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
-      showAlert("Password changed successfully");
+      setPasswordForm({ ...INITIAL_PASSWORD_FORM });
+      showAlert(data?.message || 'Password changed successfully');
+      return { success: true };
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to change password');
+      const errMsg = err?.response?.data?.message || err?.message || 'Failed to change password';
+      setError(errMsg);
+      return { success: false, error: errMsg };
     } finally {
+      changePasswordInFlightRef.current = false;
       setLoading(false);
     }
   };

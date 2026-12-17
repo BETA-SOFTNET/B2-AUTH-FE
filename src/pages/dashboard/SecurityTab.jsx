@@ -3,6 +3,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '../../context/AppContext';
 import { mergeAuthenticatorAccountsForDisplay } from '../../services/authenticatorAccounts';
 import { filterActiveExternalSessions } from '../../services/externalSessions';
+import {
+  INITIAL_PASSWORD_FORM,
+  evaluateChangePasswordRequirements,
+  validateChangePasswordForm,
+} from '../../services/changePassword';
 import axios from 'axios';
 import {
   fetchForgotPasswordOptions,
@@ -576,6 +581,13 @@ const SecurityTab = () => {
   const [showOldPassword, setShowOldPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const changePasswordFormRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      setPasswordForm({ ...INITIAL_PASSWORD_FORM });
+    };
+  }, []);
 
   const startLocalForgotFlow = async () => {
     if (localLoading) return;
@@ -673,18 +685,39 @@ const SecurityTab = () => {
     }
   };
 
-  const closeChangePasswordModal = () => {
-    setShowChangePasswordModal(false);
+  const resetChangePasswordModalFields = () => {
+    if (changePasswordFormRef.current) {
+      changePasswordFormRef.current.reset();
+    }
     setLocalForgotStep('none');
     setLocalOtp('');
     setLocalNewPassword('');
     setLocalConfirmPassword('');
     setLocalError('');
-    setPasswordForm({ oldPassword: '', newPassword: '', confirmPassword: '' });
+    setPasswordForm({ ...INITIAL_PASSWORD_FORM });
     setError('');
     setShowOldPassword(false);
     setShowNewPassword(false);
     setShowConfirmPassword(false);
+  };
+
+  const openChangePasswordModal = () => {
+    resetChangePasswordModalFields();
+    setShowChangePasswordModal(true);
+  };
+
+  const closeChangePasswordModal = () => {
+    resetChangePasswordModalFields();
+    setShowChangePasswordModal(false);
+  };
+
+  const handleChangePasswordSubmit = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    setLocalError('');
+    const result = await handleChangePassword(e);
+    if (result?.success) {
+      resetChangePasswordModalFields();
+    }
   };
 
   const openDisable2FAModal = () => {
@@ -778,7 +811,7 @@ const SecurityTab = () => {
                           <div className="identity-sub">A secure password helps protect your B2Auth account.</div>
                         </div>
                         <div className="identity-trailing">
-                          <button className="btn-dashboard-secondary" onClick={() => setShowChangePasswordModal(true)}>
+                          <button type="button" className="btn-dashboard-secondary" onClick={openChangePasswordModal}>
                             <Edit3 size={15} /> Change
                           </button>
                         </div>
@@ -1628,17 +1661,10 @@ const SecurityTab = () => {
                 {/* Change Password Modal */}
                 {showChangePasswordModal && (() => {
                   const newPwdVal = passwordForm.newPassword || '';
-                  const pwdValidation = validatePassword ? validatePassword(newPwdVal) : {
-                    requirements: {
-                      minLength: newPwdVal.length >= 8,
-                      hasUpper: /[A-Z]/.test(newPwdVal),
-                      hasNumber: /[0-9]/.test(newPwdVal),
-                      hasSpecial: /[!@#$%^&*(),.?":{}|<>]/.test(newPwdVal)
-                    }
-                  };
-                  const reqs = pwdValidation?.requirements || {};
-                  const hasLower = /[a-z]/.test(newPwdVal);
-                  const upperLowerMet = reqs.hasUpper && hasLower;
+                  const reqs = evaluateChangePasswordRequirements(newPwdVal);
+                  const upperLowerMet = reqs.upperLowerMet;
+                  const changePwdValidation = validateChangePasswordForm(passwordForm);
+                  const accountUsernameHint = profileData?.email || formData?.identifier || '';
 
                   return (
                     <div className="auth-modal-overlay">
@@ -1655,16 +1681,28 @@ const SecurityTab = () => {
                                   <p className="change-pwd-subtitle">Update your password to keep your B2Auth account secure.</p>
                                 </div>
                               </div>
-                              <button className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
+                              <button type="button" className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
                                 <X size={16} />
                               </button>
                             </div>
 
-                            <div className="change-pwd-body">
+                            <form ref={changePasswordFormRef} className="change-pwd-body" onSubmit={handleChangePasswordSubmit} noValidate>
+                              {/* Bind Google Password Manager updates to the active authenticated account */}
+                              <input
+                                type="text"
+                                name="username"
+                                autoComplete="username"
+                                value={accountUsernameHint}
+                                readOnly
+                                tabIndex={-1}
+                                aria-hidden="true"
+                                style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}
+                              />
+
                               {/* Current Password Field */}
                               <div className="change-pwd-field">
                                 <div className="change-pwd-label-row">
-                                  <label className="change-pwd-label">Current Password</label>
+                                  <label htmlFor="change-password-current" className="change-pwd-label">Current Password</label>
                                   <button 
                                     type="button" 
                                     onClick={startLocalForgotFlow} 
@@ -1676,16 +1714,24 @@ const SecurityTab = () => {
                                 <div className="change-pwd-input-wrap">
                                   <Lock size={16} className="change-pwd-input-icon" />
                                   <input
+                                    id="change-password-current"
+                                    name="currentPassword"
                                     type={showOldPassword ? "text" : "password"}
+                                    autoComplete="current-password"
                                     placeholder="Enter current password"
                                     value={passwordForm.oldPassword}
-                                    onChange={e => setPasswordForm({ ...passwordForm, oldPassword: e.target.value })}
+                                    onChange={e => {
+                                      const val = e.target.value;
+                                      setPasswordForm(prev => ({ ...prev, oldPassword: val }));
+                                      if (error) setError('');
+                                    }}
                                   />
                                   <button
                                     type="button"
                                     className="change-pwd-toggle-btn"
-                                    onClick={() => setShowOldPassword(!showOldPassword)}
-                                    aria-label={showOldPassword ? "Hide password" : "Show password"}
+                                    onClick={() => setShowOldPassword(prev => !prev)}
+                                    aria-label={showOldPassword ? "Hide current password" : "Show current password"}
+                                    aria-pressed={showOldPassword}
                                   >
                                     {showOldPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                                   </button>
@@ -1694,20 +1740,28 @@ const SecurityTab = () => {
 
                               {/* New Password Field */}
                               <div className="change-pwd-field">
-                                <label className="change-pwd-label">New Password</label>
+                                <label htmlFor="change-password-new" className="change-pwd-label">New Password</label>
                                 <div className="change-pwd-input-wrap">
                                   <Lock size={16} className="change-pwd-input-icon" />
                                   <input
+                                    id="change-password-new"
+                                    name="newPassword"
                                     type={showNewPassword ? "text" : "password"}
+                                    autoComplete="new-password"
                                     placeholder="Enter new password"
                                     value={passwordForm.newPassword}
-                                    onChange={e => setPasswordForm({ ...passwordForm, newPassword: e.target.value })}
+                                    onChange={e => {
+                                      const val = e.target.value;
+                                      setPasswordForm(prev => ({ ...prev, newPassword: val }));
+                                      if (error) setError('');
+                                    }}
                                   />
                                   <button
                                     type="button"
                                     className="change-pwd-toggle-btn"
-                                    onClick={() => setShowNewPassword(!showNewPassword)}
-                                    aria-label={showNewPassword ? "Hide password" : "Show password"}
+                                    onClick={() => setShowNewPassword(prev => !prev)}
+                                    aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                                    aria-pressed={showNewPassword}
                                   >
                                     {showNewPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                                   </button>
@@ -1752,20 +1806,28 @@ const SecurityTab = () => {
 
                               {/* Confirm New Password Field */}
                               <div className="change-pwd-field">
-                                <label className="change-pwd-label">Confirm New Password</label>
+                                <label htmlFor="change-password-confirm" className="change-pwd-label">Confirm New Password</label>
                                 <div className="change-pwd-input-wrap">
                                   <Lock size={16} className="change-pwd-input-icon" />
                                   <input
+                                    id="change-password-confirm"
+                                    name="confirmNewPassword"
                                     type={showConfirmPassword ? "text" : "password"}
+                                    autoComplete="new-password"
                                     placeholder="Confirm new password"
                                     value={passwordForm.confirmPassword}
-                                    onChange={e => setPasswordForm({ ...passwordForm, confirmPassword: e.target.value })}
+                                    onChange={e => {
+                                      const val = e.target.value;
+                                      setPasswordForm(prev => ({ ...prev, confirmPassword: val }));
+                                      if (error) setError('');
+                                    }}
                                   />
                                   <button
                                     type="button"
                                     className="change-pwd-toggle-btn"
-                                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                                    aria-label={showConfirmPassword ? "Hide password" : "Show password"}
+                                    onClick={() => setShowConfirmPassword(prev => !prev)}
+                                    aria-label={showConfirmPassword ? "Hide confirm new password" : "Show confirm new password"}
+                                    aria-pressed={showConfirmPassword}
                                   >
                                     {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                                   </button>
@@ -1773,7 +1835,7 @@ const SecurityTab = () => {
                               </div>
 
                               {(error || localError) && (
-                                <div className="change-pwd-error-inline">
+                                <div className="change-pwd-error-inline" role="alert">
                                   {error || localError}
                                 </div>
                               )}
@@ -1788,15 +1850,9 @@ const SecurityTab = () => {
                                   Cancel
                                 </button>
                                 <button
-                                  type="button"
+                                  type="submit"
                                   className="btn-change-pwd-submit"
-                                  onClick={handleChangePassword}
-                                  disabled={
-                                    loading || localLoading || 
-                                    !passwordForm.oldPassword || 
-                                    !passwordForm.newPassword || 
-                                    passwordForm.newPassword !== passwordForm.confirmPassword
-                                  }
+                                  disabled={loading || localLoading || !changePwdValidation.valid}
                                 >
                                   {loading || localLoading ? (
                                     <>
@@ -1811,7 +1867,7 @@ const SecurityTab = () => {
                                   )}
                                 </button>
                               </div>
-                            </div>
+                            </form>
                           </>
                         ) : localForgotStep === 'options' ? (
                           <>
