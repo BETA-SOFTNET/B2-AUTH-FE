@@ -84,7 +84,12 @@ import {
   upsertAccountInStorage,
   validateAuthenticatedIdentity,
 } from './services/authSession';
-import { validateRecoveryForm } from './services/recoveryValidation';
+import {
+  buildRecoveryUpdatePayload,
+  parseStoredRecoveryPhone,
+  validateRecoveryForm,
+  verifySavedRecoveryPhone,
+} from './services/recoveryValidation';
 import {
   resolvePrimaryStatusFromApi,
   syncPrimaryStatusInAccounts,
@@ -1519,7 +1524,7 @@ function App() {
 
 
   const fetchRecoveryInfo = async (token, { accountKey = '', suppressSessionExpired = false } = {}) => {
-    if (!token) return;
+    if (!token) return { success: false, data: null };
     try {
       const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
       const res = await axios.get(`${API_BASE}/users/recovery`, {
@@ -1527,14 +1532,17 @@ function App() {
         ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
         ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
       });
-      if (!isTokenStillActive(token)) return;
+      if (!isTokenStillActive(token)) return { success: false, data: null };
       if (res.data.success) {
         setRecoveryInfo(res.data.data);
+        return { success: true, data: res.data.data };
       }
+      return { success: false, data: null };
     } catch (err) {
       if (!isCancelledError(err)) {
         console.error("Failed to fetch recovery info", err?.response?.status || err?.message);
       }
+      return { success: false, data: null };
     }
   };
 
@@ -1911,7 +1919,9 @@ function App() {
 
     const candidateEmail = draftPayload ? (draftPayload.recoveryEmail ?? '') : (recoveryInfo.recoveryEmail ?? '');
     const candidatePhone = draftPayload ? (draftPayload.phoneNumber ?? '') : (recoveryInfo.phoneNumber ?? '');
-    const candidateCountryCode = draftPayload?.countryCode || 'IN';
+    const candidateCountryCode =
+      draftPayload?.countryCode ||
+      parseStoredRecoveryPhone(candidatePhone, recoveryInfo?.countryCode).countryCode;
 
     const currentAccountEmails = [
       profileData?.email,
@@ -1929,10 +1939,7 @@ function App() {
       return { success: false, errors: validation.errors };
     }
 
-    const payload = {
-      recoveryEmail: validation.sanitized.recoveryEmail,
-      phoneNumber: validation.sanitized.phoneNumber,
-    };
+    const payload = buildRecoveryUpdatePayload(validation);
 
     setLoading(true);
     try {
@@ -1940,13 +1947,41 @@ function App() {
         headers: { Authorization: `Bearer ${accessToken}` }
       });
       if (res.data?.success) {
+        const refreshResult = await fetchRecoveryInfo(accessToken);
+        const persistedData = refreshResult?.success && refreshResult.data
+          ? refreshResult.data
+          : (res.data?.data && typeof res.data.data === 'object' ? res.data.data : null);
+
+        if (validation.sanitized.nationalNumber) {
+          if (!persistedData) {
+            const errMsg = 'Unable to verify saved phone number and country code from the server.';
+            setError(errMsg);
+            return { success: false, serverError: errMsg };
+          }
+
+          const phoneVerification = verifySavedRecoveryPhone({
+            savedPhoneNumber: persistedData.phoneNumber,
+            savedCountryCode: persistedData.countryCode,
+            expectedCountryCode: validation.sanitized.countryCode,
+            expectedNationalNumber: validation.sanitized.nationalNumber,
+          });
+
+          if (!phoneVerification.valid) {
+            const errMsg = phoneVerification.error || 'Selected country code could not be saved.';
+            setError(errMsg);
+            return { success: false, serverError: errMsg };
+          }
+        }
+
         setRecoveryInfo((prev) => ({
           ...prev,
-          recoveryEmail: payload.recoveryEmail || prev.recoveryEmail,
-          phoneNumber: payload.phoneNumber || prev.phoneNumber,
+          ...(persistedData || {
+            recoveryEmail: payload.recoveryEmail || prev.recoveryEmail,
+            phoneNumber: payload.phoneNumber || prev.phoneNumber,
+            ...(payload.countryCode ? { countryCode: payload.countryCode } : {}),
+          }),
         }));
         setIsEditingRecovery(false);
-        await fetchRecoveryInfo(accessToken);
         const successMsg = res.data?.message || 'Recovery information updated successfully.';
         showAlert(successMsg, 'success');
         return { success: true, message: successMsg };
@@ -3337,9 +3372,9 @@ function App() {
       }
       if (settingsRes.data.success) setSettingsData(settingsRes.data.data);
       if (recoveryRes.data.success) {
-        setRecoveryInfo({
-          recoveryEmail: recoveryRes.data.data.recoveryEmail,
-          phoneNumber: recoveryRes.data.data.phoneNumber
+        setRecoveryInfo(recoveryRes.data.data || {
+          recoveryEmail: '',
+          phoneNumber: '',
         });
       }
     } catch (err) {

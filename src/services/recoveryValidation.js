@@ -149,15 +149,39 @@ export function validateRecoveryMobile(rawPhone, countryCode = 'IN') {
   };
 }
 
-export function parseStoredRecoveryPhone(storedPhone) {
+function resolveCountryCode(countryCode = 'IN') {
+  const normalized = typeof countryCode === 'string' ? countryCode.trim().toUpperCase() : '';
+  return COUNTRY_PHONE_RULES.some((rule) => rule.code === normalized) ? normalized : 'IN';
+}
+
+function getCountryRule(countryCode = 'IN') {
+  const resolved = resolveCountryCode(countryCode);
+  return COUNTRY_PHONE_RULES.find((rule) => rule.code === resolved) || COUNTRY_PHONE_RULES[0];
+}
+
+function getSortedCountryRules(preferredCountryCode = 'IN') {
+  const safePreferred = resolveCountryCode(preferredCountryCode);
+  return [...COUNTRY_PHONE_RULES].sort((a, b) => {
+    if (b.dialCode.length !== a.dialCode.length) {
+      return b.dialCode.length - a.dialCode.length;
+    }
+    if (a.code === safePreferred) return -1;
+    if (b.code === safePreferred) return 1;
+    return 0;
+  });
+}
+
+export function parseStoredRecoveryPhone(storedPhone, preferredCountryCode = 'IN') {
+  const safePreferred = resolveCountryCode(preferredCountryCode);
   const raw = typeof storedPhone === 'string' ? storedPhone.trim() : '';
   if (!raw) {
-    return { countryCode: 'IN', nationalNumber: '' };
+    return { countryCode: safePreferred, nationalNumber: '' };
   }
+
+  const sortedRules = getSortedCountryRules(safePreferred);
 
   if (raw.startsWith('+')) {
     const compact = '+' + raw.slice(1).replace(/[^\d]/g, '');
-    const sortedRules = [...COUNTRY_PHONE_RULES].sort((a, b) => b.dialCode.length - a.dialCode.length);
     for (const rule of sortedRules) {
       if (compact.startsWith(rule.dialCode)) {
         return {
@@ -168,12 +192,30 @@ export function parseStoredRecoveryPhone(storedPhone) {
     }
   }
 
-  const digitsOnly = raw.replace(/[\s-]/g, '');
-  if (/^91[6-9]\d{9}$/.test(digitsOnly)) {
-    return { countryCode: 'IN', nationalNumber: digitsOnly.slice(2) };
+  const digitsOnly = raw.replace(/[\s()-]/g, '');
+  if (/^\d+$/.test(digitsOnly)) {
+    if (validateRecoveryMobile(digitsOnly, safePreferred).valid) {
+      return { countryCode: safePreferred, nationalNumber: digitsOnly };
+    }
+
+    if (/^91[6-9]\d{9}$/.test(digitsOnly)) {
+      return { countryCode: 'IN', nationalNumber: digitsOnly.slice(2) };
+    }
+
+    for (const rule of sortedRules) {
+      const dialDigits = rule.dialCode.slice(1);
+      if (!digitsOnly.startsWith(dialDigits)) continue;
+      const candidateNational = digitsOnly.slice(dialDigits.length);
+      if (candidateNational && validateRecoveryMobile(candidateNational, rule.code).valid) {
+        return {
+          countryCode: rule.code,
+          nationalNumber: candidateNational,
+        };
+      }
+    }
   }
 
-  return { countryCode: 'IN', nationalNumber: raw };
+  return { countryCode: safePreferred, nationalNumber: raw };
 }
 
 export function validateRecoveryForm({
@@ -185,6 +227,9 @@ export function validateRecoveryForm({
   const emailResult = validateRecoveryEmail(recoveryEmail, currentAccountEmails);
   const phoneResult = validateRecoveryMobile(phoneNumber, countryCode);
   const hasAtLeastOneValue = !emailResult.isEmpty || !phoneResult.isEmpty;
+  const internationalPhone = phoneResult.isEmpty
+    ? ''
+    : `${phoneResult.dialCode}${phoneResult.digits}`;
 
   return {
     valid: emailResult.valid && phoneResult.valid && hasAtLeastOneValue,
@@ -195,9 +240,66 @@ export function validateRecoveryForm({
     },
     sanitized: {
       recoveryEmail: emailResult.trimmed,
-      phoneNumber: phoneResult.digits,
+      phoneNumber: internationalPhone,
+      nationalNumber: phoneResult.digits,
+      countryCode: phoneResult.countryCode,
     },
     emailResult,
     phoneResult,
+  };
+}
+
+export function buildRecoveryUpdatePayload(validation) {
+  const recoveryEmail = validation?.sanitized?.recoveryEmail || '';
+  const phoneNumber = validation?.sanitized?.phoneNumber || '';
+  const countryCode = validation?.sanitized?.countryCode || '';
+
+  return {
+    recoveryEmail,
+    phoneNumber,
+    ...(phoneNumber && countryCode ? { countryCode } : {}),
+  };
+}
+
+export function verifySavedRecoveryPhone({
+  savedPhoneNumber,
+  savedCountryCode = '',
+  expectedCountryCode = 'IN',
+  expectedNationalNumber = '',
+} = {}) {
+  const expectedDigits = typeof expectedNationalNumber === 'string'
+    ? expectedNationalNumber.replace(/[^\d]/g, '')
+    : '';
+  if (!expectedDigits) {
+    return { valid: true, parsed: parseStoredRecoveryPhone(savedPhoneNumber, savedCountryCode || expectedCountryCode) };
+  }
+
+  const expectedCode = resolveCountryCode(expectedCountryCode);
+  const expectedRule = getCountryRule(expectedCode);
+  const hasExplicitSavedCountry =
+    typeof savedCountryCode === 'string' &&
+    COUNTRY_PHONE_RULES.some((rule) => rule.code === savedCountryCode.trim().toUpperCase());
+
+  const parsed = parseStoredRecoveryPhone(
+    savedPhoneNumber,
+    hasExplicitSavedCountry ? savedCountryCode : 'IN'
+  );
+  const parsedRule = getCountryRule(parsed.countryCode);
+  const rawSaved = typeof savedPhoneNumber === 'string' ? savedPhoneNumber.trim() : '';
+
+  const sameNationalNumber = parsed.nationalNumber === expectedDigits;
+  const sameCountry = hasExplicitSavedCountry
+    ? parsed.countryCode === expectedCode
+    : parsed.countryCode === expectedCode ||
+      (rawSaved.startsWith('+') && parsedRule.dialCode === expectedRule.dialCode);
+
+  if (sameNationalNumber && sameCountry) {
+    return { valid: true, parsed };
+  }
+
+  return {
+    valid: false,
+    parsed,
+    error: `Selected country code (${expectedRule.code} ${expectedRule.dialCode}) and phone number could not be persisted by the server.`,
   };
 }
