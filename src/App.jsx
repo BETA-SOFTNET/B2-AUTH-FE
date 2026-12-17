@@ -168,7 +168,7 @@ const AuthenticatorCode = ({ secret }) => {
 };
 
 const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8080/api';
-const LEGAL_ROUTES = new Set(['/privacy-policy', '/terms-and-conditions']);
+const LEGAL_ROUTES = new Set(['/privacy', '/privacy-policy', '/terms-and-conditions']);
 const DASHBOARD_ROUTES = new Set(['/dashboard', '/security', '/settings', '/activity']);
 
 const safeJsonParseUser = (raw) => {
@@ -201,7 +201,7 @@ const getInitialAuthInitializing = () => {
 };
 
 const getInitialView = () => {
-  if (window.location.pathname === '/privacy-policy') return 'legal-privacy';
+  if (window.location.pathname === '/privacy' || window.location.pathname === '/privacy-policy') return 'legal-privacy';
   if (window.location.pathname === '/terms-and-conditions') return 'legal-terms';
   
   const params = new URLSearchParams(window.location.search);
@@ -3513,7 +3513,7 @@ function App() {
 
   if (view === 'legal-privacy' || view === 'legal-terms') {
     return (
-      <LegalPage
+      <LegalPrivacy
         documentKey={view === 'legal-privacy' ? 'privacy' : 'terms'}
         onBack={leaveLegalPage}
         onShowDocument={showLegalPage}
