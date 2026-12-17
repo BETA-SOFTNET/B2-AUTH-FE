@@ -1281,7 +1281,13 @@ function App() {
   };
 
   const handleInputChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+    const { name, value } = e.target;
+    if (name === 'parentEmail') {
+      setFormData((prev) => ({ ...prev, parentEmail: value, parentOtp: '' }));
+      setParentOtpSent(false);
+    } else {
+      setFormData((prev) => ({ ...prev, [name]: value }));
+    }
     setError('');
   };
 
@@ -2807,6 +2813,9 @@ function App() {
         parentName: formData.parentName,
         parentEmail: formData.parentEmail,
         parentPhone: formData.parentPhone,
+        accessToken,
+        accounts,
+        activeProfile: profileData,
       });
       setFormData((prev) => ({
         ...prev,
@@ -2838,6 +2847,10 @@ function App() {
         apiBase: API_BASE,
         parentEmail: formData.parentEmail,
         otp: formData.parentOtp,
+        accessToken,
+        accounts,
+        activeProfile: profileData,
+        validateEligibility: true,
       });
       setFormData((prev) => ({
         ...prev,
