@@ -10,7 +10,9 @@ import {
 const EMAIL_PATTERN = /^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
 export const INELIGIBLE_PARENT_ACCOUNT_MESSAGE =
-  'Only Primary Personal Accounts are eligible to create a Child Account.';
+  'Only Personal Accounts are eligible to create a Child Account.';
+export const PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE =
+  'Unable to verify parent account eligibility. Please sign in with a valid Personal Account or try again.';
 
 export const normalizeParentEmail = (email) => {
   if (typeof email !== 'string') return '';
@@ -89,13 +91,12 @@ export const formatParentOtpError = (err, stage = 'send') => {
     : 'Failed to send OTP to parent';
 };
 
-export const isEligiblePrimaryPersonalProfile = (profile) => {
+export const isEligiblePersonalAccountProfile = (profile) => {
   if (!profile || typeof profile !== 'object') return false;
   const accountType = typeof profile.accountType === 'string'
     ? profile.accountType.trim().toUpperCase()
     : '';
-  const isPersonal = accountType === 'PUBLIC' || accountType === 'PERSONAL';
-  return Boolean(isPersonal && profile.isPrimary === true && profile.active === true);
+  return (accountType === 'PUBLIC' || accountType === 'PERSONAL') && profile.active === true;
 };
 
 const doesProfileMatchEmail = (profile, cleanEmail) => {
@@ -155,7 +156,7 @@ export const validateParentAccountEligibility = async ({
   });
 
   if (!authorizedToken) {
-    const err = new Error(INELIGIBLE_PARENT_ACCOUNT_MESSAGE);
+    const err = new Error(PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE);
     err.isValidationError = true;
     throw err;
   }
@@ -168,14 +169,25 @@ export const validateParentAccountEligibility = async ({
       _suppressSessionExpiredCallback: true,
     });
   } catch (err) {
-    if (isCancelledError(err)) throw err;
-    const ineligibleErr = new Error(INELIGIBLE_PARENT_ACCOUNT_MESSAGE);
-    ineligibleErr.isValidationError = true;
-    throw ineligibleErr;
+    if (isCancelledError(err) || isTransientNetworkOrServerError(err)) throw err;
+    const unconfirmedErr = new Error(PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE);
+    unconfirmedErr.isValidationError = true;
+    throw unconfirmedErr;
   }
 
   const verifiedProfile = meRes?.data?.success ? meRes?.data?.data : null;
-  if (!doesProfileMatchEmail(verifiedProfile, cleanEmail) || !isEligiblePrimaryPersonalProfile(verifiedProfile)) {
+  if (
+    !doesProfileMatchEmail(verifiedProfile, cleanEmail) ||
+    typeof verifiedProfile?.accountType !== 'string' ||
+    !verifiedProfile.accountType.trim() ||
+    typeof verifiedProfile?.active !== 'boolean'
+  ) {
+    const err = new Error(PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE);
+    err.isValidationError = true;
+    throw err;
+  }
+
+  if (!isEligiblePersonalAccountProfile(verifiedProfile)) {
     const err = new Error(INELIGIBLE_PARENT_ACCOUNT_MESSAGE);
     err.isValidationError = true;
     throw err;

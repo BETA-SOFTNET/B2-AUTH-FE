@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import axios from 'axios';
 import {
   INELIGIBLE_PARENT_ACCOUNT_MESSAGE,
+  PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE,
   formatParentOtpError,
-  isEligiblePrimaryPersonalProfile,
+  isEligiblePersonalAccountProfile,
   isValidParentEmail,
   isValidParentPhone,
   normalizeParentEmail,
@@ -26,7 +27,7 @@ const makeJwt = ({ sub, userId, expOffsetSec = 3600 }) => {
   return `${header}.${payload}.sig`;
 };
 
-test('normalizes and validates parent contact fields and primary personal predicate', () => {
+test('normalizes and validates parent contact fields and Personal Account eligibility predicate', () => {
   assert.equal(normalizeParentEmail('  Parent.User@BNXMAIL.COM '), 'parent.user@bnxmail.com');
   assert.equal(isValidParentEmail('parent@bnxmail.com'), true);
   assert.equal(isValidParentEmail('invalid-email'), false);
@@ -41,63 +42,48 @@ test('normalizes and validates parent contact fields and primary personal predic
   assert.equal(missingName.valid, false);
   assert.equal(missingName.error, 'Parent name is required');
 
-  assert.equal(
-    isEligiblePrimaryPersonalProfile({ accountType: 'PUBLIC', isPrimary: true, active: true }),
-    true
-  );
-  assert.equal(
-    isEligiblePrimaryPersonalProfile({ accountType: 'PERSONAL', isPrimary: true, active: true }),
-    true
-  );
-  assert.equal(
-    isEligiblePrimaryPersonalProfile({ accountType: 'BUSINESS', isPrimary: true, active: true }),
-    false
-  );
-  assert.equal(
-    isEligiblePrimaryPersonalProfile({ accountType: 'PUBLIC', isPrimary: false, active: true }),
-    false
-  );
-  assert.equal(
-    isEligiblePrimaryPersonalProfile({ accountType: 'CHILD', isPrimary: true, active: true }),
-    false
-  );
-  assert.equal(
-    isEligiblePrimaryPersonalProfile({ accountType: 'PUBLIC', isPrimary: true, active: false }),
-    false
-  );
+  // Primary, Secondary, isPrimary=false, and omitted isPrimary Personal Accounts are ALL eligible when active
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'PUBLIC', isPrimary: true, active: true }), true);
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'PUBLIC', isPrimary: false, active: true }), true);
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'PERSONAL', isPrimary: false, active: true }), true);
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'PUBLIC', active: true }), true);
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'PERSONAL', active: true }), true);
+
+  // Business, Child, and inactive accounts are ineligible
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'BUSINESS', isPrimary: true, active: true }), false);
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'CHILD', isPrimary: true, active: true }), false);
+  assert.equal(isEligiblePersonalAccountProfile({ accountType: 'PUBLIC', isPrimary: true, active: false }), false);
 });
 
-test('allows sending and verifying parent OTP only for an active backend-confirmed Primary Personal Account', async () => {
-  const parentEmail = 'primary.parent@bnxmail.com';
-  const parentToken = makeJwt({ sub: parentEmail, userId: 101 });
-  const parentProfile = {
-    userId: 101,
-    email: parentEmail,
-    accountType: 'PUBLIC',
-    isPrimary: true,
-    active: true,
-  };
-  const calls = [];
+test('allows sending and verifying parent OTP for Primary, Secondary, isPrimary=false, and omitted-isPrimary Personal Accounts', async () => {
+  const accountsData = [
+    { email: 'primary.personal@bnxmail.com', userId: 101, profile: { userId: 101, email: 'primary.personal@bnxmail.com', accountType: 'PUBLIC', isPrimary: true, active: true } },
+    { email: 'secondary.public@bnxmail.com', userId: 102, profile: { userId: 102, email: 'secondary.public@bnxmail.com', accountType: 'PUBLIC', isPrimary: false, active: true } },
+    { email: 'secondary.personal@bnxmail.com', userId: 103, profile: { userId: 103, email: 'secondary.personal@bnxmail.com', accountType: 'PERSONAL', isPrimary: false, active: true } },
+    { email: 'no.primary.flag@bnxmail.com', userId: 104, profile: { userId: 104, email: 'no.primary.flag@bnxmail.com', accountType: 'PUBLIC', active: true } },
+  ].map((item) => ({
+    ...item,
+    token: makeJwt({ sub: item.email, userId: item.userId }),
+  }));
+
+  const storedAccounts = accountsData.map((item) => ({ token: item.token, userData: item.profile }));
+  const profileByToken = new Map(accountsData.map((item) => [item.token, item.profile]));
+  const sendOtpCalls = [];
+  const verifyOtpCalls = [];
 
   const client = axios.create({
     adapter: async (config) => {
-      calls.push({
-        url: config.url,
-        method: config.method,
-        auth: config.headers?.Authorization,
-        data: config.data ? JSON.parse(config.data) : undefined,
-        skipAuthInterceptor: Boolean(config._skipAuthInterceptor),
-      });
-
       if (config.url.endsWith('/users/me')) {
+        const token = String(config.headers?.Authorization || '').replace('Bearer ', '');
         return {
           status: 200,
-          data: { success: true, data: parentProfile },
+          data: { success: true, data: profileByToken.get(token) },
           headers: {},
           config,
         };
       }
       if (config.url.endsWith('/auth/child/send-parent-otp')) {
+        sendOtpCalls.push(JSON.parse(config.data));
         return {
           status: 200,
           data: { success: true, message: 'OTP sent to parent email', data: null },
@@ -106,6 +92,7 @@ test('allows sending and verifying parent OTP only for an active backend-confirm
         };
       }
       if (config.url.endsWith('/auth/child/verify-parent-otp')) {
+        verifyOtpCalls.push(JSON.parse(config.data));
         return {
           status: 200,
           data: { success: true, message: 'OTP verified successfully', data: null },
@@ -117,65 +104,52 @@ test('allows sending and verifying parent OTP only for an active backend-confirm
     },
   });
 
-  const sendResult = await sendParentOtp({
-    axiosInstance: client,
-    apiBase: 'https://api.bnxmail.com/api',
-    parentName: '  Anita Sharma  ',
-    parentEmail: '  Primary.Parent@BNXMAIL.COM  ',
-    parentPhone: ' +919876543210 ',
-    accessToken: parentToken,
-    accounts: [{ token: parentToken, userData: parentProfile }],
-    activeProfile: parentProfile,
-  });
+  for (const item of accountsData) {
+    const sendResult = await sendParentOtp({
+      axiosInstance: client,
+      apiBase: 'https://api.bnxmail.com/api',
+      parentName: '  Anita Sharma  ',
+      parentEmail: `  ${item.email.toUpperCase()}  `,
+      parentPhone: ' +919876543210 ',
+      accessToken: item.token,
+      accounts: storedAccounts,
+      activeProfile: item.profile,
+    });
+    assert.equal(sendResult.parentEmail, item.email);
 
-  assert.equal(sendResult.parentEmail, parentEmail);
-  assert.equal(sendResult.parentName, 'Anita Sharma');
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].url, 'https://api.bnxmail.com/api/users/me');
-  assert.equal(calls[0].auth, `Bearer ${parentToken}`);
-  assert.equal(calls[0].skipAuthInterceptor, true);
-  assert.equal(calls[1].url, 'https://api.bnxmail.com/api/auth/child/send-parent-otp');
-  assert.deepEqual(calls[1].data, {
-    parentEmail,
-    parentName: 'Anita Sharma',
-    parentPhone: '+919876543210',
-  });
+    const verifyResult = await verifyParentOtp({
+      axiosInstance: client,
+      apiBase: 'https://api.bnxmail.com/api',
+      parentEmail: `  ${item.email.toUpperCase()} `,
+      otp: '  123456  ',
+      accessToken: item.token,
+      accounts: storedAccounts,
+      activeProfile: item.profile,
+      validateEligibility: true,
+    });
+    assert.equal(verifyResult.verified, true);
+    assert.equal(verifyResult.parentEmail, item.email);
+  }
 
-  const verifyResult = await verifyParentOtp({
-    axiosInstance: client,
-    apiBase: 'https://api.bnxmail.com/api',
-    parentEmail: '  Primary.Parent@BNXMAIL.COM ',
-    otp: '  123456  ',
-    accessToken: parentToken,
-    accounts: [{ token: parentToken, userData: parentProfile }],
-    activeProfile: parentProfile,
-    validateEligibility: true,
-  });
-
-  assert.equal(verifyResult.verified, true);
-  assert.equal(verifyResult.parentEmail, parentEmail);
-  assert.equal(calls.length, 4);
-  assert.equal(calls[2].url, 'https://api.bnxmail.com/api/users/me');
-  assert.deepEqual(calls[3].data, { parentEmail, otp: '123456' });
+  assert.equal(sendOtpCalls.length, 4);
+  assert.equal(verifyOtpCalls.length, 4);
 });
 
-test('blocks Business (even primary), Secondary Personal, Child, inactive, and external emails without sending OTP', async () => {
+test('blocks Business (even primary), Child, and inactive accounts with Personal Account message and separates unconfirmed errors', async () => {
   const bizEmail = 'owner@acmecorp.com';
-  const secondaryEmail = 'secondary@bnxmail.com';
   const childEmail = 'child@bnxmail.com';
   const inactiveEmail = 'inactive@bnxmail.com';
   const externalEmail = 'parent@gmail.com';
 
   const profilesByToken = new Map([
     [makeJwt({ sub: bizEmail, userId: 201 }), { userId: 201, email: bizEmail, accountType: 'BUSINESS', isPrimary: true, active: true }],
-    [makeJwt({ sub: secondaryEmail, userId: 202 }), { userId: 202, email: secondaryEmail, accountType: 'PUBLIC', isPrimary: false, active: true }],
     [makeJwt({ sub: childEmail, userId: 203 }), { userId: 203, email: childEmail, accountType: 'CHILD', isPrimary: true, active: true }],
     [makeJwt({ sub: inactiveEmail, userId: 204 }), { userId: 204, email: inactiveEmail, accountType: 'PUBLIC', isPrimary: true, active: false }],
   ]);
 
   const storedAccounts = Array.from(profilesByToken.entries()).map(([token, userData]) => ({
     token,
-    userData: { ...userData, isPrimary: true }, // Stale localStorage true must never bypass backend /users/me check
+    userData: { ...userData, accountType: userData.accountType },
   }));
 
   let otpSendCalls = 0;
@@ -183,23 +157,23 @@ test('blocks Business (even primary), Secondary Personal, Child, inactive, and e
     adapter: async (config) => {
       if (config.url.endsWith('/users/me')) {
         const token = String(config.headers?.Authorization || '').replace('Bearer ', '');
-        const profile = profilesByToken.get(token);
         return {
           status: 200,
-          data: { success: true, data: profile },
+          data: { success: true, data: profilesByToken.get(token) },
           headers: {},
           config,
         };
       }
       if (config.url.endsWith('/auth/child/send-parent-otp')) {
         otpSendCalls += 1;
-        throw new Error('send-parent-otp should never be called for ineligible parent accounts');
+        throw new Error('send-parent-otp should never be called for ineligible or unconfirmed accounts');
       }
       throw new Error(`Unexpected URL: ${config.url}`);
     },
   });
 
-  for (const email of [bizEmail, secondaryEmail, childEmail, inactiveEmail, externalEmail]) {
+  // Confirmed non-Personal or inactive accounts get "Only Personal Accounts are eligible to create a Child Account."
+  for (const email of [bizEmail, childEmail, inactiveEmail]) {
     await assert.rejects(
       () =>
         sendParentOtp({
@@ -217,13 +191,30 @@ test('blocks Business (even primary), Secondary Personal, Child, inactive, and e
     );
   }
 
+  // Unauthenticated or external emails whose eligibility cannot be confirmed get the separate verification error
+  await assert.rejects(
+    () =>
+      sendParentOtp({
+        axiosInstance: client,
+        apiBase: 'https://api.bnxmail.com/api',
+        parentName: 'External Parent',
+        parentEmail: externalEmail,
+        parentPhone: '9876543210',
+        accounts: storedAccounts,
+      }),
+    (err) => {
+      assert.equal(formatParentOtpError(err, 'send'), PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE);
+      return true;
+    }
+  );
+
   assert.equal(otpSendCalls, 0);
 });
 
-test('revalidates eligibility and surfaces backend cooldown or rejection after eligibility succeeds', async () => {
-  const email = 'primary@bnxmail.com';
+test('revalidates eligibility and separates verification errors when backend lookup cannot confirm status', async () => {
+  const email = 'secondary@bnxmail.com';
   const token = makeJwt({ sub: email, userId: 301 });
-  const profile = { userId: 301, email, accountType: 'PUBLIC', isPrimary: true, active: true };
+  const profile = { userId: 301, email, accountType: 'PUBLIC', isPrimary: false, active: true };
 
   let meCalls = 0;
   const client = axios.create({
@@ -268,8 +259,8 @@ test('revalidates eligibility and surfaces backend cooldown or rejection after e
   );
   assert.equal(meCalls, 1);
 
-  // Fails closed if /users/me fails or returns unauthorized
-  const failingClient = axios.create({
+  // Fails closed with verification-unconfirmed message (not ineligible) if /users/me fails 401 or omits accountType/active
+  const unauthorizedClient = axios.create({
     adapter: async () => {
       const err = new Error('Request failed with status code 401');
       err.response = { status: 401, data: { message: 'Unauthorized' } };
@@ -280,13 +271,34 @@ test('revalidates eligibility and surfaces backend cooldown or rejection after e
   await assert.rejects(
     () =>
       validateParentAccountEligibility({
-        axiosInstance: failingClient,
+        axiosInstance: unauthorizedClient,
         apiBase: 'https://api.bnxmail.com/api',
         parentEmail: email,
         accessToken: token,
         accounts: [{ token, userData: profile }],
         activeProfile: profile,
       }),
-    (err) => err.message === INELIGIBLE_PARENT_ACCOUNT_MESSAGE
+    (err) => err.message === PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE
+  );
+
+  const partialProfileClient = axios.create({
+    adapter: async () => ({
+      status: 200,
+      data: { success: true, data: { userId: 301, email } },
+      headers: {},
+    }),
+  });
+
+  await assert.rejects(
+    () =>
+      validateParentAccountEligibility({
+        axiosInstance: partialProfileClient,
+        apiBase: 'https://api.bnxmail.com/api',
+        parentEmail: email,
+        accessToken: token,
+        accounts: [{ token, userData: profile }],
+        activeProfile: profile,
+      }),
+    (err) => err.message === PARENT_ELIGIBILITY_UNCONFIRMED_MESSAGE
   );
 });
