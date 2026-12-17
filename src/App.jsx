@@ -83,6 +83,8 @@ import {
   saveOAuthParamsToSession,
   upsertAccountInStorage,
   validateAuthenticatedIdentity,
+  writeStoredAccounts,
+  writeStoredUserData,
 } from './services/authSession';
 import {
   buildRecoveryUpdatePayload,
@@ -299,7 +301,11 @@ function App() {
   const [expandedSessionId, setExpandedSessionId] = useState(null);
   const [externalSessions, setExternalSessions] = useState([]);
   const [expandedExternalSessionId, setExpandedExternalSessionId] = useState(null);
-  const [accounts, setAccounts] = useState(() => JSON.parse(localStorage.getItem('bnx_accounts') || '[]'));
+  const [accounts, setAccounts] = useState(() => readStoredAccounts());
+  const accountsRef = useRef(accounts);
+  useEffect(() => {
+    accountsRef.current = accounts;
+  }, [accounts]);
   const [confirmedSignedInKeys, setConfirmedSignedInKeys] = useState([]);
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
 
@@ -717,25 +723,31 @@ function App() {
     const emailsList = Array.isArray(emails) ? emails : userEmails;
     const isPrimary = resolvePrimaryStatusFromApi(sourceProfile, emailsList);
 
-    setAccounts((prevAccounts) => {
-      const { accounts: nextAccounts, changed, updatedActiveUserData } = syncPrimaryStatusInAccounts(prevAccounts, {
-        userId: sourceProfile?.userId ?? sourceProfile?.id ?? null,
-        email: sourceProfile?.email || '',
-        isPrimary,
-        mailboxes: Array.isArray(sourceProfile?.mailboxes) ? sourceProfile.mailboxes : null,
-        profile: sourceProfile,
-        apiBase: API_BASE,
-      });
+    const baseAccounts =
+      Array.isArray(accountsRef.current) && accountsRef.current.length > 0
+        ? accountsRef.current
+        : readStoredAccounts(localStorage);
 
-      if (changed) {
-        localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(nextAccounts));
-        if (updatedActiveUserData && (!token || isTokenStillActive(token))) {
-          localStorage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(updatedActiveUserData));
-        }
-      }
-
-      return nextAccounts;
+    const { accounts: nextAccounts, changed, updatedActiveUserData } = syncPrimaryStatusInAccounts(baseAccounts, {
+      userId: sourceProfile?.userId ?? sourceProfile?.id ?? null,
+      email: sourceProfile?.email || '',
+      isPrimary,
+      mailboxes: Array.isArray(sourceProfile?.mailboxes) ? sourceProfile.mailboxes : null,
+      profile: sourceProfile,
+      apiBase: API_BASE,
     });
+
+    if (changed) {
+      const persistedAccounts = writeStoredAccounts(localStorage, nextAccounts, {
+        activeToken: token,
+        activeUserData: updatedActiveUserData,
+      });
+      accountsRef.current = persistedAccounts;
+      setAccounts(persistedAccounts);
+      if (updatedActiveUserData && (!token || isTokenStillActive(token))) {
+        writeStoredUserData(localStorage, updatedActiveUserData);
+      }
+    }
   };
 
   const saveAccount = (token, userData, refreshToken = '', tokenMeta = {}) => {

@@ -583,6 +583,166 @@ export const readStoredAccounts = (storage = typeof window !== 'undefined' ? win
   return Array.isArray(parsed) ? parsed : [];
 };
 
+const MAX_PERSISTED_DATA_URL_LENGTH = 2048;
+const MAX_PERSISTED_STRING_LENGTH = 4096;
+const BLOATED_USER_DATA_KEYS = new Set(['profilePhoto', 'companyLogo', 'logo', 'avatar', 'documents']);
+
+const isInlineOrOversizedMediaString = (value, { minimal = false } = {}) => {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  const isDataOrBlob = /^(data|blob):/i.test(trimmed);
+  if (minimal && isDataOrBlob) return true;
+  if (isDataOrBlob && trimmed.length > MAX_PERSISTED_DATA_URL_LENGTH) return true;
+  return trimmed.length > MAX_PERSISTED_STRING_LENGTH;
+};
+
+export const compactStoredUserData = (userData, { minimal = false } = {}) => {
+  if (!userData || typeof userData !== 'object') return userData;
+
+  const compacted = {};
+  for (const [key, value] of Object.entries(userData)) {
+    if (value === undefined) continue;
+    if (BLOATED_USER_DATA_KEYS.has(key)) {
+      if (!minimal && typeof value === 'string' && !isInlineOrOversizedMediaString(value)) {
+        compacted[key] = value;
+      }
+      continue;
+    }
+
+    if (key === 'mailboxes') {
+      if (!minimal && Array.isArray(value)) {
+        compacted.mailboxes = value
+          .filter((mb) => mb && typeof mb === 'object')
+          .map((mb) => ({
+            ...(mb.id !== undefined && mb.id !== null ? { id: mb.id } : {}),
+            ...(typeof mb.email === 'string' && mb.email ? { email: mb.email } : {}),
+            ...(typeof mb.isPrimary === 'boolean' ? { isPrimary: mb.isPrimary } : {}),
+          }));
+      }
+      continue;
+    }
+
+    if (key === 'profilePictureUrl' || key === 'profilePicture') {
+      if (value === null) {
+        compacted[key] = null;
+      } else if (typeof value === 'string' && !isInlineOrOversizedMediaString(value, { minimal })) {
+        compacted[key] = value;
+      }
+      continue;
+    }
+
+    if (typeof value === 'string' && isInlineOrOversizedMediaString(value, { minimal })) {
+      continue;
+    }
+
+    if (typeof value === 'object' && value !== null) {
+      if (minimal) continue;
+      const serialized = safeJsonParse(JSON.stringify(value), null);
+      if (serialized !== null && JSON.stringify(serialized).length <= MAX_PERSISTED_STRING_LENGTH) {
+        compacted[key] = serialized;
+      }
+      continue;
+    }
+
+    compacted[key] = value;
+  }
+  return compacted;
+};
+
+export const compactStoredAccounts = (accounts, { minimal = false } = {}) => {
+  if (!Array.isArray(accounts)) return [];
+  return accounts
+    .filter((acc) => acc && typeof acc === 'object')
+    .map((acc) => ({
+      ...acc,
+      ...(acc.userData ? { userData: compactStoredUserData(acc.userData, { minimal }) } : {}),
+    }));
+};
+
+export const isQuotaExceededError = (err) => {
+  if (!err) return false;
+  return (
+    err.name === 'QuotaExceededError' ||
+    err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    err.code === 22 ||
+    err.code === 1014 ||
+    (typeof err.message === 'string' && /quota/i.test(err.message))
+  );
+};
+
+const safeSetStorageItem = (storage, key, value) => {
+  if (!storage) return false;
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch (err) {
+    if (!isQuotaExceededError(err)) {
+      throw err;
+    }
+    return false;
+  }
+};
+
+export const writeStoredUserData = (storage, userData) => {
+  if (!storage) return false;
+  if (!userData) {
+    storage.removeItem(STORAGE_KEYS.USER_DATA);
+    return true;
+  }
+  const compacted = compactStoredUserData(userData);
+  if (safeSetStorageItem(storage, STORAGE_KEYS.USER_DATA, JSON.stringify(compacted))) {
+    return true;
+  }
+  const minimal = compactStoredUserData(userData, { minimal: true });
+  return safeSetStorageItem(storage, STORAGE_KEYS.USER_DATA, JSON.stringify(minimal));
+};
+
+export const writeStoredAccounts = (
+  storage,
+  accounts,
+  { activeToken = '', activeUserData = null } = {}
+) => {
+  const normalized = Array.isArray(accounts) ? accounts.filter(Boolean) : [];
+  if (!storage) return normalized;
+
+  const compacted = compactStoredAccounts(normalized);
+  if (safeSetStorageItem(storage, STORAGE_KEYS.ACCOUNTS, JSON.stringify(compacted))) {
+    return compacted;
+  }
+
+  // Fallback 1: prune expired sessions and strip non-essential fields (mailboxes / inline data URLs)
+  const validOnly = compacted.filter(hasValidOrRefreshableSession);
+  const minimalSource = validOnly.length > 0 ? validOnly : compacted;
+  const minimal = compactStoredAccounts(minimalSource, { minimal: true });
+  if (safeSetStorageItem(storage, STORAGE_KEYS.ACCOUNTS, JSON.stringify(minimal))) {
+    return minimal;
+  }
+
+  // Fallback 2: free space from active USER_DATA copy if needed and prioritize active account
+  storage.removeItem(STORAGE_KEYS.USER_DATA);
+  const prioritized = [...minimal].sort((a, b) => {
+    const aActive =
+      (activeToken && a.token === activeToken) ||
+      (activeUserData && isSameAccountEntry(a, activeUserData));
+    const bActive =
+      (activeToken && b.token === activeToken) ||
+      (activeUserData && isSameAccountEntry(b, activeUserData));
+    if (aActive && !bActive) return -1;
+    if (!aActive && bActive) return 1;
+    return 0;
+  });
+
+  while (prioritized.length > 0) {
+    if (safeSetStorageItem(storage, STORAGE_KEYS.ACCOUNTS, JSON.stringify(prioritized))) {
+      return prioritized;
+    }
+    prioritized.pop();
+  }
+
+  console.warn('[authSession] Unable to persist bnx_accounts due to localStorage quota exhaustion.');
+  return compacted;
+};
+
 export const hasValidOrRefreshableSession = (account) => {
   if (!account) return false;
   const token = account.token || '';
@@ -612,18 +772,19 @@ export const pruneExpiredSessionsInStorage = (storage = typeof window !== 'undef
     isTokenStrictlyExpired(activeToken) &&
     (!activeRefreshToken || isTokenStrictlyExpired(activeRefreshToken));
 
+  let persistedValidAccounts = validAccounts;
   if (removedCount > 0) {
-    storage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(validAccounts));
+    persistedValidAccounts = writeStoredAccounts(storage, validAccounts, { activeToken });
   }
 
-  if (hasExpiredActive || (storedAccounts.length > 0 && validAccounts.length === 0)) {
+  if (hasExpiredActive || (storedAccounts.length > 0 && persistedValidAccounts.length === 0)) {
     storage.removeItem(STORAGE_KEYS.ACCESS_TOKEN);
     storage.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
     storage.removeItem(STORAGE_KEYS.USER_DATA);
   }
 
   return {
-    accounts: validAccounts,
+    accounts: persistedValidAccounts,
     removedCount,
     hadExpiredSession: removedCount > 0 || hasExpiredActive,
   };
@@ -665,17 +826,20 @@ export const upsertAccountInStorage = (
   const filtered = storedAccounts.filter((acc) => !isSameAccountEntry(acc, mergedUserData));
   const updatedAccounts = [entry, ...filtered];
 
-  storage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(updatedAccounts));
+  const persistedAccounts = writeStoredAccounts(storage, updatedAccounts, {
+    activeToken: setAsActive ? token : '',
+    activeUserData: setAsActive ? mergedUserData : null,
+  });
   if (setAsActive) {
-    storage.setItem(STORAGE_KEYS.ACCESS_TOKEN, token);
+    safeSetStorageItem(storage, STORAGE_KEYS.ACCESS_TOKEN, token);
     if (resolvedRefreshToken) {
-      storage.setItem(STORAGE_KEYS.REFRESH_TOKEN, resolvedRefreshToken);
+      safeSetStorageItem(storage, STORAGE_KEYS.REFRESH_TOKEN, resolvedRefreshToken);
     } else {
       storage.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
     }
-    storage.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(mergedUserData));
+    writeStoredUserData(storage, mergedUserData);
   }
-  return updatedAccounts;
+  return persistedAccounts;
 };
 
 export const findStoredAccount = (storage, accountOrKey) => {
@@ -710,7 +874,7 @@ export const clearExpiredAccountInStorage = (storage, accountOrUser, { removeAcc
         : acc
     );
   }
-  storage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(updatedAccounts));
+  const persistedAccounts = writeStoredAccounts(storage, updatedAccounts);
 
   const activeUser = safeJsonParse(storage.getItem(STORAGE_KEYS.USER_DATA), null);
   const activeToken = storage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
@@ -726,15 +890,15 @@ export const clearExpiredAccountInStorage = (storage, accountOrUser, { removeAcc
   const lastId = normalizeAccountEmail(storage.getItem(STORAGE_KEYS.LAST_IDENTIFIER));
   const clearedEmail = normalizeAccountEmail(userData?.email);
   if (lastId && clearedEmail && lastId === clearedEmail) {
-    const nextFallbackEmail = updatedAccounts.find((acc) => acc?.userData?.email && !isSameAccountEntry(acc, userData))?.userData?.email;
+    const nextFallbackEmail = persistedAccounts.find((acc) => acc?.userData?.email && !isSameAccountEntry(acc, userData))?.userData?.email;
     if (nextFallbackEmail) {
-      storage.setItem(STORAGE_KEYS.LAST_IDENTIFIER, nextFallbackEmail);
+      safeSetStorageItem(storage, STORAGE_KEYS.LAST_IDENTIFIER, nextFallbackEmail);
     } else {
       storage.removeItem(STORAGE_KEYS.LAST_IDENTIFIER);
     }
   }
 
-  return updatedAccounts;
+  return persistedAccounts;
 };
 
 const composeAbortSignals = (signalA, signalB) => {
@@ -920,17 +1084,17 @@ export function createAuthSessionManager({
   const setActiveSessionStorage = ({ token, refreshToken, userData }) => {
     if (!localStorageObj) return;
     if (token) {
-      localStorageObj.setItem(STORAGE_KEYS.ACCESS_TOKEN, token);
+      safeSetStorageItem(localStorageObj, STORAGE_KEYS.ACCESS_TOKEN, token);
     } else {
       localStorageObj.removeItem(STORAGE_KEYS.ACCESS_TOKEN);
     }
     if (refreshToken) {
-      localStorageObj.setItem(STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
+      safeSetStorageItem(localStorageObj, STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
     } else {
       localStorageObj.removeItem(STORAGE_KEYS.REFRESH_TOKEN);
     }
     if (userData) {
-      localStorageObj.setItem(STORAGE_KEYS.USER_DATA, JSON.stringify(userData));
+      writeStoredUserData(localStorageObj, userData);
     } else {
       localStorageObj.removeItem(STORAGE_KEYS.USER_DATA);
     }

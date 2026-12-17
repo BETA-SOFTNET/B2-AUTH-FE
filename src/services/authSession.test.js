@@ -8,6 +8,7 @@ import {
   buildOAuthSearchString,
   classifyAuthRequestError,
   clearExpiredAccountInStorage,
+  compactStoredUserData,
   createAuthSessionManager,
   doesTokenMatchAccount,
   formatSessionExpiredMessage,
@@ -23,6 +24,7 @@ import {
   saveOAuthParamsToSession,
   upsertAccountInStorage,
   validateAuthenticatedIdentity,
+  writeStoredAccounts,
 } from './authSession.js';
 
 const createMemoryStorage = (initial = {}) => {
@@ -1582,4 +1584,124 @@ test('refreshAccountSession coalesces canonical account key aliases into a singl
   } finally {
     eject();
   }
+});
+
+test('compactStoredUserData strips oversized inline base64 images while keeping valid URLs and essential fields', () => {
+  const hugeDataUrl = `data:image/png;base64,${'A'.repeat(12000)}`;
+  const compacted = compactStoredUserData({
+    userId: 77,
+    email: 'alice@bnxmail.com',
+    firstName: 'Alice',
+    profilePictureUrl: hugeDataUrl,
+    profilePhoto: hugeDataUrl,
+    companyLogo: hugeDataUrl,
+    mailboxes: [
+      { id: 1, email: 'alice@bnxmail.com', isPrimary: true, signatureHtml: '<b>Long</b>'.repeat(500) },
+    ],
+  });
+
+  assert.equal(compacted.userId, 77);
+  assert.equal(compacted.email, 'alice@bnxmail.com');
+  assert.equal(compacted.profilePictureUrl, undefined);
+  assert.equal(compacted.profilePhoto, undefined);
+  assert.equal(compacted.companyLogo, undefined);
+  assert.deepEqual(compacted.mailboxes, [{ id: 1, email: 'alice@bnxmail.com', isPrimary: true }]);
+
+  const normalUrlUser = compactStoredUserData({
+    userId: 78,
+    email: 'bob@bnxmail.com',
+    profilePictureUrl: 'https://api.bnxmail.com/api/users/profile-picture/bob',
+  });
+  assert.equal(normalUrlUser.profilePictureUrl, 'https://api.bnxmail.com/api/users/profile-picture/bob');
+});
+
+test('writeStoredAccounts and upsertAccountInStorage recover cleanly from QuotaExceededError without throwing', () => {
+  const createQuotaStorage = (maxBytes) => {
+    const store = new Map();
+    return {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, val) => {
+        const str = String(val);
+        let total = str.length;
+        for (const [k, v] of store.entries()) {
+          if (k !== key) total += String(v).length;
+        }
+        if (total > maxBytes) {
+          const err = new Error(`Failed to execute 'setItem' on 'Storage': Setting the value of '${key}' exceeded the quota.`);
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        store.set(key, str);
+      },
+      removeItem: (key) => store.delete(key),
+      clear: () => store.clear(),
+    };
+  };
+
+  const activeToken = makeJwt({ userId: 1, sub: 'active@bnxmail.com', expOffsetSec: 3600 });
+  const staleToken = makeJwt({ userId: 2, sub: 'stale@bnxmail.com', expOffsetSec: -600 });
+  const thirdToken = makeJwt({ userId: 3, sub: 'third@bnxmail.com', expOffsetSec: 3600 });
+
+  const bloatedBoxes = Array.from({ length: 15 }, (_, idx) => ({
+    id: idx + 1,
+    email: `alias${idx}@bnxmail.com`,
+    isPrimary: idx === 0,
+  }));
+
+  // Budget of 700 fits minimal active + third accounts after pruning stale/mailboxes
+  const mediumStorage = createQuotaStorage(700);
+  const accountsInput = [
+    {
+      token: thirdToken,
+      refreshToken: '',
+      userData: { userId: 3, email: 'third@bnxmail.com', mailboxes: bloatedBoxes },
+    },
+    {
+      token: staleToken,
+      refreshToken: '',
+      userData: { userId: 2, email: 'stale@bnxmail.com', mailboxes: bloatedBoxes },
+    },
+    {
+      token: activeToken,
+      refreshToken: '',
+      userData: {
+        userId: 1,
+        email: 'active@bnxmail.com',
+        profilePictureUrl: 'data:image/png;base64,small',
+        mailboxes: bloatedBoxes,
+      },
+    },
+  ];
+
+  const mediumResult = writeStoredAccounts(mediumStorage, accountsInput, {
+    activeToken,
+    activeUserData: { userId: 1, email: 'active@bnxmail.com' },
+  });
+  assert.ok(mediumResult.some((a) => a.token === activeToken));
+  const mediumPersisted = readStoredAccounts(mediumStorage);
+  assert.equal(mediumPersisted.length, 2);
+  assert.ok(mediumPersisted.some((a) => a.userData.email === 'active@bnxmail.com'));
+
+  // Tight budget of 260 forces trimming oldest non-active accounts while prioritizing the active account
+  const tightStorage = createQuotaStorage(260);
+  const tightResult = writeStoredAccounts(tightStorage, accountsInput, {
+    activeToken,
+    activeUserData: { userId: 1, email: 'active@bnxmail.com' },
+  });
+  assert.equal(tightResult.length, 1);
+  assert.equal(tightResult[0].userData.email, 'active@bnxmail.com');
+  const tightPersisted = readStoredAccounts(tightStorage);
+  assert.equal(tightPersisted.length, 1);
+  assert.equal(tightPersisted[0].userData.email, 'active@bnxmail.com');
+
+  // Calling upsertAccountInStorage on a 0-byte full storage never throws uncaught QuotaExceededError
+  const zeroStorage = createQuotaStorage(10);
+  assert.doesNotThrow(() =>
+    upsertAccountInStorage(zeroStorage, {
+      token: activeToken,
+      refreshToken: '',
+      userData: { userId: 1, email: 'active@bnxmail.com' },
+      setAsActive: true,
+    })
+  );
 });

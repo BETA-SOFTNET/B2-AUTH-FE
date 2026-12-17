@@ -1,7 +1,7 @@
 import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '../../context/AppContext';
-import { getAccountKey, isSameAccountEntry, isTokenStrictlyExpired } from '../../services/authSession';
+import { getAccountKey, isSameAccountEntry, isTokenStrictlyExpired, writeStoredAccounts } from '../../services/authSession';
 import authLogo from '../../assets/auth2.png';
 import betaLogo from '../../assets/beta2.png';
 import cliksBusinessLogo from '../../assets/cliks-business.png';
@@ -101,8 +101,8 @@ const AccountSelection = () => {
                         handleRemoveAccount(acc);
                       } else {
                         const updated = accounts.filter(a => !isSameAccountEntry(a, acc));
-                        setAccounts(updated);
-                        localStorage.setItem('bnx_accounts', JSON.stringify(updated));
+                        const persisted = writeStoredAccounts(localStorage, updated);
+                        setAccounts(persisted);
                         if (accessToken && accessToken === acc.token) {
                           localStorage.removeItem('bnx_accessToken');
                           localStorage.removeItem('bnx_refreshToken');
