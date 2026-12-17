@@ -1,3 +1,4 @@
+import axios from 'axios';
 import {
   doesTokenMatchAccount,
   isCancelledError,
@@ -15,6 +16,16 @@ export function hasCompleteLoginProfile(authData) {
   const hasEmail = typeof authData.email === 'string' && authData.email.trim().length > 0;
   const hasAccountType = typeof authData.accountType === 'string' && authData.accountType.trim().length > 0;
   return Boolean(authData.accessToken && hasUserId && hasEmail && hasAccountType);
+}
+
+export function shouldShowBusinessOnboarding(profile) {
+  return Boolean(profile?.accountType === 'BUSINESS' && profile?.onboarded === false);
+}
+
+export function needsProfileFetchForSwitch(profile) {
+  if (!profile || typeof profile !== 'object') return true;
+  if (!profile.accountType || !profile.email) return true;
+  return profile.accountType === 'BUSINESS' && profile.onboarded !== true;
 }
 
 export function buildAccountUserDataFromLogin(authData, identityClaims = null) {
@@ -36,7 +47,7 @@ export function buildAccountUserDataFromLogin(authData, identityClaims = null) {
     accountType: authData?.accountType,
     isPrimary: resolvePrimaryStatusFromApi(authData, []),
     role: authData?.role,
-    onboarded: authData?.onboarded,
+    ...(typeof authData?.onboarded === 'boolean' ? { onboarded: authData.onboarded } : {}),
     mailboxes: authData?.mailboxes,
     profilePicture: authData?.profilePicture,
     profilePictureUrl: authData?.profilePictureUrl,
@@ -181,6 +192,7 @@ export async function runAccountSwitchFlow({
   storedAccounts = [],
   cancelPendingRequests,
   ensureValidSession,
+  resolveProfileBeforeNavigation,
   isSessionActive,
   commitSwitchedSession,
   navigateAfterSwitch,
@@ -210,7 +222,7 @@ export async function runAccountSwitchFlow({
   try {
     const validSession = await ensureValidSession(account);
     const nextToken = validSession?.accessToken || '';
-    const resolvedUser = validSession?.userData || targetUser;
+    let resolvedUser = validSession?.userData || targetUser;
     const candidateAccounts = validSession?.accounts || storedAccounts;
 
     if (
@@ -222,6 +234,13 @@ export async function runAccountSwitchFlow({
       mismatchErr.isSessionExpired = true;
       mismatchErr.status = 401;
       throw mismatchErr;
+    }
+
+    if (typeof resolveProfileBeforeNavigation === 'function') {
+      resolvedUser = (await resolveProfileBeforeNavigation(validSession, resolvedUser)) || resolvedUser;
+      if (typeof isSessionActive === 'function' && !isSessionActive(nextToken)) {
+        throw new axios.CanceledError('Account switched during profile resolution');
+      }
     }
 
     commitSwitchedSession(validSession, resolvedUser);

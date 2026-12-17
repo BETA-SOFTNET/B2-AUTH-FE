@@ -140,9 +140,11 @@ import {
   LOGIN_REQUEST_TIMEOUT_MS,
   buildAccountUserDataFromLogin,
   formatLoginRequestError,
+  needsProfileFetchForSwitch,
   performDeduplicatedFetch,
   runAccountSwitchFlow,
   runDirectDashboardLoginCompletion,
+  shouldShowBusinessOnboarding,
 } from './services/loginFlow';
 
 const AuthenticatorCode = ({ secret }) => {
@@ -750,6 +752,75 @@ function App() {
     }
   };
 
+  const navigateAfterAccountAuth = (profile, oauthContext = oauthParamsRef.current) => {
+    if (shouldShowBusinessOnboarding(profile)) {
+      setOnboardingStep(1);
+      setView('signup-business-onboarding');
+      if (window.location.pathname !== '/') {
+        navigate(`/${buildOAuthSearchString(oauthContext)}`, { replace: true });
+      }
+    } else {
+      setView('dashboard');
+      if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
+        navigate('/dashboard', { replace: true });
+      }
+    }
+  };
+
+  const resolveSelectedAccountProfile = async (validSession, resolvedUser, { sessionEpoch } = {}) => {
+    if (!validSession?.accessToken || validSession?.verifiedWithBackend || !needsProfileFetchForSwitch(resolvedUser)) {
+      return resolvedUser;
+    }
+
+    try {
+      const meRes = await axios.get(`${API_BASE}/users/me`, {
+        headers: { Authorization: `Bearer ${validSession.accessToken}` },
+        _accountKey: getAccountKey(resolvedUser) || validSession.accountKey,
+        _expectedUserData: resolvedUser,
+        ...(sessionEpoch !== undefined ? { _sessionEpoch: sessionEpoch } : {}),
+        _suppressSessionExpiredCallback: true,
+      });
+
+      if (sessionEpoch !== undefined && sessionEpoch !== authManager.getSessionEpoch()) {
+        throw new axios.CanceledError('Account changed during profile lookup');
+      }
+
+      if (meRes?.data?.success && meRes?.data?.data) {
+        const freshProfile = meRes.data.data;
+        if (!isSameAccountEntry({ userData: resolvedUser, token: validSession.accessToken }, freshProfile)) {
+          const mismatchErr = new Error('Selected account session does not match the target identity.');
+          mismatchErr.isSessionExpired = true;
+          mismatchErr.status = 401;
+          throw mismatchErr;
+        }
+        const mergedProfile = { ...resolvedUser, ...freshProfile };
+        const persistedAccounts = upsertAccountInStorage(localStorage, {
+          token: validSession.accessToken,
+          refreshToken: validSession.refreshToken || '',
+          userData: mergedProfile,
+          setAsActive: false,
+          preserveExistingRefreshToken: true,
+        });
+        accountsRef.current = persistedAccounts;
+        setAccounts(persistedAccounts);
+        return mergedProfile;
+      }
+      return {
+        ...resolvedUser,
+        onboarded: resolvedUser?.onboarded === true ? true : undefined,
+      };
+    } catch (err) {
+      if (isCancelledError(err) || isGenuineAuthFailure(err) || err?.response?.status === 403 || err?.isSessionExpired) {
+        throw err;
+      }
+      // Do not interpret temporarily missing/unfetchable profile data as incomplete onboarding.
+      return {
+        ...resolvedUser,
+        onboarded: resolvedUser?.onboarded === true ? true : undefined,
+      };
+    }
+  };
+
   const saveAccount = (token, userData, refreshToken = '', tokenMeta = {}) => {
     const updatedAccounts = upsertAccountInStorage(localStorage, {
       token,
@@ -1069,17 +1140,7 @@ function App() {
             fetchRecoveryInfo(latestToken, { accountKey: restoreKey, suppressSessionExpired: true });
             fetchAuthenticatorAccounts(latestToken, { accountKey: restoreKey, suppressSessionExpired: true });
 
-            if (profile.accountType === 'BUSINESS' && !profile.onboarded) {
-              setView('signup-business-onboarding');
-              if (window.location.pathname !== '/') {
-                navigate(`/${buildOAuthSearchString(oauthParamsRef.current)}`, { replace: true });
-              }
-            } else {
-              setView('dashboard');
-              if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
-                navigate('/dashboard', { replace: true });
-              }
-            }
+            navigateAfterAccountAuth(profile, oauthParamsRef.current);
           } else if (!isStaleMountOrLoginActive()) {
             clearExpiredAccountInStorage(localStorage, parsedUser, { removeAccountEntry: true });
             handleLogout({
@@ -1110,17 +1171,7 @@ function App() {
               firstName: fallbackUser?.firstName || '',
               lastName: fallbackUser?.lastName || ''
             }));
-            if (fallbackUser?.accountType === 'BUSINESS' && !fallbackUser?.onboarded) {
-              setView('signup-business-onboarding');
-              if (window.location.pathname !== '/') {
-                navigate(`/${buildOAuthSearchString(oauthParamsRef.current)}`, { replace: true });
-              }
-            } else {
-              setView('dashboard');
-              if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
-                navigate('/dashboard', { replace: true });
-              }
-            }
+            navigateAfterAccountAuth(fallbackUser, oauthParamsRef.current);
             showAlert('Temporary connection issue. Some data may be unavailable until reconnected.', 'error');
             return;
           }
@@ -2284,17 +2335,7 @@ function App() {
           }));
         },
         navigateAfterLogin: (verifiedProfile) => {
-          if (verifiedProfile.accountType === 'BUSINESS' && !verifiedProfile.onboarded) {
-            setView('signup-business-onboarding');
-            if (window.location.pathname !== '/') {
-              navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
-            }
-          } else {
-            setView('dashboard');
-            if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
-              navigate('/dashboard', { replace: true });
-            }
-          }
+          navigateAfterAccountAuth(verifiedProfile, currentOAuth);
         },
         fetchEssentialEmails: (activeTok, verifiedProfile) => {
           const verifiedKey = getAccountKey(verifiedProfile) || resolvedAccountKey;
@@ -2372,8 +2413,16 @@ function App() {
 
       const activeToken = validSession.accessToken;
       const activeRefresh = validSession.refreshToken;
-      const resolvedUser = validSession.userData || userData;
-      if (Array.isArray(validSession.accounts)) {
+      const resolvedUser =
+        activeClientId
+          ? (validSession.userData || userData)
+          : await resolveSelectedAccountProfile(validSession, validSession.userData || userData, {
+              sessionEpoch: selectEpoch,
+            });
+      if (selectEpoch !== authManager.getSessionEpoch()) {
+        return;
+      }
+      if (Array.isArray(validSession.accounts) && resolvedUser === (validSession.userData || userData)) {
         setAccounts(validSession.accounts);
       }
 
@@ -2438,6 +2487,7 @@ function App() {
           userId: resolvedUser?.userId ?? resolvedUser?.id,
           email: resolvedUser?.email,
           accountType: resolvedUser?.accountType,
+          ...(typeof resolvedUser?.onboarded === 'boolean' ? { onboarded: resolvedUser.onboarded } : {}),
         },
         initialToken: activeToken,
         initialProfile: resolvedUser,
@@ -2446,17 +2496,7 @@ function App() {
           selectEpoch === authManager.getSessionEpoch() && isTokenStillActive(tok),
         commitSession: () => {},
         navigateAfterLogin: (verifiedProfile) => {
-          if (verifiedProfile?.accountType === 'BUSINESS' && !verifiedProfile?.onboarded) {
-            setView('signup-business-onboarding');
-            if (window.location.pathname !== '/') {
-              navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
-            }
-          } else {
-            setView('dashboard');
-            if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
-              navigate('/dashboard', { replace: true });
-            }
-          }
+          navigateAfterAccountAuth(verifiedProfile, currentOAuth);
         },
         fetchEssentialEmails: (tok, verifiedProfile) =>
           fetchEmails(tok, { fallbackProfile: verifiedProfile, accountKey: selectedKey, suppressSessionExpired: true }),
@@ -2849,10 +2889,12 @@ function App() {
         const meRes = await axios.get(`${API_BASE}/users/me`, {
           headers: { Authorization: `Bearer ${accessToken}` }
         });
+        const refreshedProfile = meRes.data.success ? { ...meRes.data.data, onboarded: true } : { ...(profileData || {}), onboarded: true };
         if (meRes.data.success) {
-          setProfileData(meRes.data.data);
+          setProfileData(refreshedProfile);
         }
-        
+        syncAuthenticatedAccountMetadata(accessToken, { profile: refreshedProfile });
+        setOnboardingStep(1);
         setView('dashboard');
         if (window.location.pathname === '/') navigate('/dashboard');
       }
@@ -3392,6 +3434,10 @@ function App() {
         authManager.ensureValidAccessTokenForAccount(targetAccount, {
           verifyWithBackend: false,
         }),
+      resolveProfileBeforeNavigation: (validSession, resolvedUser) =>
+        resolveSelectedAccountProfile(validSession, resolvedUser, {
+          sessionEpoch: switchEpochRef.value,
+        }),
       isSessionActive: (activeTok) =>
         switchEpochRef.value === authManager.getSessionEpoch() && isTokenStillActive(activeTok),
       commitSwitchedSession: (validSession, resolvedUser) => {
@@ -3440,18 +3486,7 @@ function App() {
         }));
       },
       navigateAfterSwitch: (resolvedUser) => {
-        const currentOAuth = oauthParamsRef.current;
-        if (resolvedUser?.accountType === 'BUSINESS' && resolvedUser?.onboarded === false) {
-          setView('signup-business-onboarding');
-          if (window.location.pathname !== '/') {
-            navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
-          }
-        } else {
-          setView('dashboard');
-          if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
-            navigate('/dashboard', { replace: true });
-          }
-        }
+        navigateAfterAccountAuth(resolvedUser, oauthParamsRef.current);
       },
       fetchEssentialEmails: (nextToken, resolvedUser) => {
         const selectedKey = getAccountKey(resolvedUser);

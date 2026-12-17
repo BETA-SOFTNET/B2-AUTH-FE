@@ -806,10 +806,13 @@ export const upsertAccountInStorage = (
   const storedAccounts = readStoredAccounts(storage);
   const existing = storedAccounts.find((acc) => isSameAccountEntry(acc, userData));
 
+  const definedUserData = Object.fromEntries(
+    Object.entries(userData).filter(([, value]) => value !== undefined)
+  );
   const resolvedRefreshToken = refreshToken || (preserveExistingRefreshToken ? existing?.refreshToken : '') || '';
   const mergedUserData = {
     ...(existing?.userData || {}),
-    ...userData,
+    ...definedUserData,
     isPrimary: userData.isPrimary || false,
   };
 
@@ -1454,6 +1457,7 @@ export function createAuthSessionManager({
         userData: mergedUser,
         accountKey: getAccountKey(mergedUser) || candidateKey,
         accounts: updatedAccounts.length > 0 ? updatedAccounts : readStoredAccounts(localStorageObj),
+        verifiedWithBackend: true,
       };
     } catch (err) {
       if (isCancelledError(err)) {

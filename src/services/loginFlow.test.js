@@ -11,10 +11,13 @@ import {
   formatAccountSwitchError,
   formatLoginRequestError,
   hasCompleteLoginProfile,
+  needsProfileFetchForSwitch,
   performDeduplicatedFetch,
   runAccountSwitchFlow,
   runDirectDashboardLoginCompletion,
+  shouldShowBusinessOnboarding,
 } from './loginFlow.js';
+import { syncPrimaryStatusInAccounts } from './primaryAccounts.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -387,4 +390,158 @@ test('formatLoginRequestError classifies timeout, network, invalid credentials, 
     'Invalid email or password. Please try again.'
   );
   assert.equal(formatLoginRequestError({ code: 'ERR_CANCELED', name: 'CanceledError' }), '');
+});
+
+test('shouldShowBusinessOnboarding and needsProfileFetchForSwitch never treat missing or undefined onboarded as incomplete', () => {
+  assert.equal(shouldShowBusinessOnboarding(null), false);
+  assert.equal(shouldShowBusinessOnboarding({ accountType: 'PERSONAL' }), false);
+  assert.equal(shouldShowBusinessOnboarding({ accountType: 'CHILD' }), false);
+  assert.equal(shouldShowBusinessOnboarding({ accountType: 'BUSINESS' }), false);
+  assert.equal(shouldShowBusinessOnboarding({ accountType: 'BUSINESS', onboarded: undefined }), false);
+  assert.equal(shouldShowBusinessOnboarding({ accountType: 'BUSINESS', onboarded: null }), false);
+  assert.equal(shouldShowBusinessOnboarding({ accountType: 'BUSINESS', onboarded: true }), false);
+  assert.equal(shouldShowBusinessOnboarding({ accountType: 'BUSINESS', onboarded: false }), true);
+
+  assert.equal(needsProfileFetchForSwitch({ email: 'p@bnxmail.com', accountType: 'PERSONAL' }), false);
+  assert.equal(needsProfileFetchForSwitch({ email: 'b@acme.com', accountType: 'BUSINESS', onboarded: true }), false);
+  assert.equal(needsProfileFetchForSwitch({ email: 'b@acme.com', accountType: 'BUSINESS' }), true);
+  assert.equal(needsProfileFetchForSwitch({ email: 'b@acme.com', accountType: 'BUSINESS', onboarded: false }), true);
+  assert.equal(needsProfileFetchForSwitch({ email: 'b@acme.com' }), true);
+});
+
+test('switching to an existing Business account awaits backend profile status when uncertain and opens dashboard when onboarded', async () => {
+  const localStorage = createMemoryStorage();
+  const bizToken = makeJwt({ userId: 404, sub: 'biz@acme.com', expOffsetSec: 3600 });
+  const incompleteBizToken = makeJwt({ userId: 405, sub: 'newbiz@acme.com', expOffsetSec: 3600 });
+
+  // Stored Business account has missing onboarded (undefined) and stale false from an older cache
+  upsertAccountInStorage(localStorage, {
+    token: bizToken,
+    refreshToken: 'ref-biz',
+    userData: { userId: 404, email: 'biz@acme.com', firstName: 'Acme', lastName: 'Corp', accountType: 'BUSINESS' },
+    setAsActive: false,
+  });
+  upsertAccountInStorage(localStorage, {
+    token: incompleteBizToken,
+    refreshToken: 'ref-newbiz',
+    userData: { userId: 405, email: 'newbiz@acme.com', firstName: 'New', lastName: 'Biz', accountType: 'BUSINESS', onboarded: false },
+    setAsActive: false,
+  });
+
+  // Partial login payload without onboarded must NOT overwrite existing onboarded: true
+  const partialBuilt = buildAccountUserDataFromLogin({
+    userId: 404,
+    email: 'biz@acme.com',
+    accountType: 'BUSINESS',
+  });
+  assert.equal(Object.prototype.hasOwnProperty.call(partialBuilt, 'onboarded'), false);
+
+  const routedViews = [];
+  let profileFetchCount = 0;
+
+  const client = axios.create({
+    adapter: async (config) => {
+      if (config.url.endsWith('/users/me')) {
+        profileFetchCount += 1;
+        const auth = config.headers?.Authorization;
+        if (auth === `Bearer ${bizToken}`) {
+          return {
+            status: 200,
+            data: {
+              success: true,
+              data: { userId: 404, email: 'biz@acme.com', firstName: 'Acme', lastName: 'Corp', accountType: 'BUSINESS', onboarded: true, isPrimary: true },
+            },
+            headers: {},
+            config,
+          };
+        }
+        return {
+          status: 200,
+          data: {
+            success: true,
+            data: { userId: 405, email: 'newbiz@acme.com', firstName: 'New', lastName: 'Biz', accountType: 'BUSINESS', onboarded: false },
+          },
+          headers: {},
+          config,
+        };
+      }
+      throw new Error(`Unexpected URL: ${config.url}`);
+    },
+  });
+
+  const manager = createAuthSessionManager({
+    axiosInstance: client,
+    apiBase: 'https://api.bnxmail.com/api',
+    localStorageObj: localStorage,
+  });
+  const switchInFlightRef = { current: false };
+
+  const resolveBeforeNav = async (validSession, resolvedUser) => {
+    if (!needsProfileFetchForSwitch(resolvedUser)) return resolvedUser;
+    const res = await client.get('https://api.bnxmail.com/api/users/me', {
+      headers: { Authorization: `Bearer ${validSession.accessToken}` },
+    });
+    const merged = { ...resolvedUser, ...res.data.data };
+    upsertAccountInStorage(localStorage, {
+      token: validSession.accessToken,
+      refreshToken: validSession.refreshToken,
+      userData: merged,
+      setAsActive: false,
+    });
+    return merged;
+  };
+
+  // 1. Personal -> existing Business (missing onboarded in storage): awaits /users/me, gets onboarded: true -> opens dashboard
+  const r1 = await runAccountSwitchFlow({
+    account: { token: bizToken, refreshToken: 'ref-biz', userData: { userId: 404, email: 'biz@acme.com', accountType: 'BUSINESS' } },
+    switchInFlightRef,
+    cancelPendingRequests: () => {},
+    ensureValidSession: (acc) => manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
+    resolveProfileBeforeNavigation: resolveBeforeNav,
+    isSessionActive: () => true,
+    commitSwitchedSession: () => {},
+    navigateAfterSwitch: (u) => routedViews.push(shouldShowBusinessOnboarding(u) ? 'signup-business-onboarding' : 'dashboard'),
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.userData.onboarded, true);
+  assert.equal(routedViews[0], 'dashboard');
+  assert.equal(profileFetchCount, 1);
+
+  // 2. Switching to the same Business account again after onboarded: true was persisted skips redundant /users/me call
+  const r2 = await runAccountSwitchFlow({
+    account: { token: bizToken, refreshToken: 'ref-biz', userData: r1.userData },
+    switchInFlightRef,
+    cancelPendingRequests: () => {},
+    ensureValidSession: (acc) => manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
+    resolveProfileBeforeNavigation: resolveBeforeNav,
+    isSessionActive: () => true,
+    commitSwitchedSession: () => {},
+    navigateAfterSwitch: (u) => routedViews.push(shouldShowBusinessOnboarding(u) ? 'signup-business-onboarding' : 'dashboard'),
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(routedViews[1], 'dashboard');
+  assert.equal(profileFetchCount, 1);
+
+  // 3. Switching to genuinely incomplete Business account still shows onboarding when backend confirms onboarded: false
+  const r3 = await runAccountSwitchFlow({
+    account: { token: incompleteBizToken, refreshToken: 'ref-newbiz', userData: { userId: 405, email: 'newbiz@acme.com', accountType: 'BUSINESS', onboarded: false } },
+    switchInFlightRef,
+    cancelPendingRequests: () => {},
+    ensureValidSession: (acc) => manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
+    resolveProfileBeforeNavigation: resolveBeforeNav,
+    isSessionActive: () => true,
+    commitSwitchedSession: () => {},
+    navigateAfterSwitch: (u) => routedViews.push(shouldShowBusinessOnboarding(u) ? 'signup-business-onboarding' : 'dashboard'),
+  });
+  assert.equal(r3.ok, true);
+  assert.equal(routedViews[2], 'signup-business-onboarding');
+  assert.equal(profileFetchCount, 2);
+
+  // 4. syncPrimaryStatusInAccounts propagates backend-confirmed onboarded: true to stored account metadata
+  const synced = syncPrimaryStatusInAccounts(
+    [{ token: incompleteBizToken, userData: { userId: 405, email: 'newbiz@acme.com', accountType: 'BUSINESS', onboarded: false } }],
+    { userId: 405, email: 'newbiz@acme.com', isPrimary: true, profile: { userId: 405, email: 'newbiz@acme.com', accountType: 'BUSINESS', onboarded: true } }
+  );
+  assert.equal(synced.changed, true);
+  assert.equal(synced.accounts[0].userData.onboarded, true);
 });

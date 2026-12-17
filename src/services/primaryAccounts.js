@@ -104,6 +104,7 @@ export function syncPrimaryStatusInAccounts(
     const nextFirstName = profile?.firstName ?? userData.firstName;
     const nextLastName = profile?.lastName ?? userData.lastName;
     const nextAccountType = profile?.accountType ?? userData.accountType;
+    const nextOnboarded = typeof profile?.onboarded === 'boolean' ? profile.onboarded : userData.onboarded;
     const hasProfilePictureField = Boolean(
       profile && Object.prototype.hasOwnProperty.call(profile, 'profilePictureUrl')
     );
@@ -122,6 +123,7 @@ export function syncPrimaryStatusInAccounts(
       nextFirstName !== userData.firstName ||
       nextLastName !== userData.lastName ||
       nextAccountType !== userData.accountType ||
+      nextOnboarded !== userData.onboarded ||
       nextPictureUrl !== userData.profilePictureUrl ||
       (Array.isArray(nextMailboxes) && JSON.stringify(nextMailboxes) !== JSON.stringify(userData.mailboxes));
 
@@ -137,6 +139,7 @@ export function syncPrimaryStatusInAccounts(
       firstName: nextFirstName,
       lastName: nextLastName,
       accountType: nextAccountType,
+      ...(typeof nextOnboarded === 'boolean' ? { onboarded: nextOnboarded } : {}),
       ...(nextPictureUrl !== undefined ? { profilePictureUrl: nextPictureUrl } : {}),
       ...(nextMailboxes !== undefined ? { mailboxes: nextMailboxes } : {}),
     };
