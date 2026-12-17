@@ -4,8 +4,10 @@ import axios from 'axios';
 import {
   GST_ERROR_MESSAGES,
   formatGstinVerificationError,
+  formatPanGstVerificationError,
   normalizeGstin,
   validateGstinFormat,
+  validatePanFormat,
   verifyGstinRequest,
 } from './gstVerification.js';
 import { createAuthSessionManager } from './authSession.js';
@@ -270,4 +272,55 @@ test('retries 401 at most once on refresh and maps persistent 401 without infini
   } finally {
     eject();
   }
+});
+
+test('validatePanFormat and formatPanGstVerificationError guard PAN format and sanitize Cashfree upstream errors', () => {
+  const validPan = validatePanFormat('  abcde1234f ');
+  assert.equal(validPan.valid, true);
+  assert.equal(validPan.normalized, 'ABCDE1234F');
+
+  for (const invalid of ['', 'BADPAN', '1234567890', 'ABCDE12345']) {
+    const res = validatePanFormat(invalid);
+    assert.equal(res.valid, false);
+    assert.equal(res.error, GST_ERROR_MESSAGES.INVALID_PAN);
+  }
+
+  assert.equal(
+    formatPanGstVerificationError({
+      response: {
+        status: 400,
+        data: {
+          message:
+            'Cashfree API Error: 500 Internal Server Error: {"type":"internal_error","code":"verification_failed","message":"Please use test data in the test environment."}',
+        },
+      },
+    }),
+    GST_ERROR_MESSAGES.SERVICE_UNAVAILABLE
+  );
+
+  assert.equal(
+    formatPanGstVerificationError({
+      response: {
+        status: 503,
+        data: {
+          errorCode: 'VERIFICATION_FAILED',
+          message: 'GST verification service is temporarily unavailable. Please try again later.',
+        },
+      },
+    }),
+    GST_ERROR_MESSAGES.SERVICE_UNAVAILABLE
+  );
+
+  assert.equal(
+    formatPanGstVerificationError({
+      response: {
+        status: 400,
+        data: {
+          errorCode: 'INVALID_PAN',
+          message: 'Please enter a valid 10-character PAN number.',
+        },
+      },
+    }),
+    GST_ERROR_MESSAGES.INVALID_PAN
+  );
 });

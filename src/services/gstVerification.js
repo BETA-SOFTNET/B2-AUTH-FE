@@ -1,12 +1,34 @@
 import axios from 'axios';
 
 export const GSTIN_FORMAT_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+export const PAN_FORMAT_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
 
 export const GST_ERROR_MESSAGES = {
   INVALID_GSTIN: 'Please enter a valid GSTIN.',
+  INVALID_PAN: 'Please enter a valid 10-character PAN number.',
   SERVICE_UNAVAILABLE: 'GSTIN verification is temporarily unavailable. Please try again later.',
   AUTH_FAILURE: 'Unable to verify your session. Please try again.',
 };
+
+export function normalizePan(rawPan) {
+  return typeof rawPan === 'string' ? rawPan.trim().toUpperCase() : '';
+}
+
+export function validatePanFormat(rawPan) {
+  const normalized = normalizePan(rawPan);
+  if (!normalized || normalized.length !== 10 || !PAN_FORMAT_REGEX.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      error: GST_ERROR_MESSAGES.INVALID_PAN,
+    };
+  }
+  return {
+    valid: true,
+    normalized,
+    error: '',
+  };
+}
 
 export function normalizeGstin(rawGstin) {
   return typeof rawGstin === 'string' ? rawGstin.trim().toUpperCase() : '';
@@ -31,7 +53,7 @@ export function validateGstinFormat(rawGstin) {
 const isTechnicalOrInternalErrorText = (msg) => {
   if (!msg || typeof msg !== 'string') return false;
   return (
-    /masters india|cannot invoke|nullpointerexception|restclientexception|httpservererrorexception|httpclienterrorexception|resourceaccessexception|failed to fetch access token|stacktrace|org\.springframework|com\.btctech|java\.lang\.|java\.net\.|at com\.|at org\.|at java\./i.test(
+    /masters india|cashfree|verification_failed|internal_error|please use test data|test environment|cannot invoke|nullpointerexception|restclientexception|httpservererrorexception|httpclienterrorexception|resourceaccessexception|failed to fetch access token|stacktrace|org\.springframework|com\.btctech|java\.lang\.|java\.net\.|at com\.|at org\.|at java\./i.test(
       msg
     ) || /\bexception\b/i.test(msg)
   );
@@ -97,6 +119,15 @@ export function formatGstinVerificationError(errOrMessage) {
   }
 
   return GST_ERROR_MESSAGES.SERVICE_UNAVAILABLE;
+}
+
+export function formatPanGstVerificationError(errOrMessage) {
+  const formatted = formatGstinVerificationError(errOrMessage);
+  if (!formatted) return '';
+  if (typeof errOrMessage === 'object' && errOrMessage?.response?.data?.errorCode === 'INVALID_PAN') {
+    return GST_ERROR_MESSAGES.INVALID_PAN;
+  }
+  return formatted;
 }
 
 export async function verifyGstinRequest({

@@ -118,7 +118,9 @@ import {
 import {
   GST_ERROR_MESSAGES,
   formatGstinVerificationError,
+  formatPanGstVerificationError,
   validateGstinFormat,
+  validatePanFormat,
   verifyGstinRequest,
 } from './services/gstVerification';
 import {
@@ -1383,27 +1385,37 @@ function App() {
   };
 
   const handleFetchGstins = async () => {
-    if (panData.panNumber.length !== 10) return;
+    const panValidation = validatePanFormat(panData.panNumber);
+    if (!panValidation.valid) {
+      setError(panValidation.error);
+      setFetchedGstins([]);
+      return;
+    }
     setFetchingGstins(true);
     setError('');
+    setPanData((prev) => ({ ...prev, panNumber: panValidation.normalized }));
     try {
-      const response = await axios.get(`${API_BASE}/verification/fetch-gstins?pan=${panData.panNumber}`, {
-        headers: { 'Authorization': `Bearer ${accessToken}` }
-      });
-      
+      const response = await axios.get(
+        `${API_BASE}/verification/fetch-gstins?pan=${encodeURIComponent(panValidation.normalized)}`,
+        {
+          headers: { 'Authorization': `Bearer ${accessToken}` },
+          _suppressSessionExpiredCallback: true,
+        }
+      );
+
       const data = response.data;
       if (data.success && data.data && data.data.length > 0) {
         setFetchedGstins(data.data);
         if (data.data.length === 1) {
-          setPanData({ ...panData, gstin: data.data[0].gstin });
+          setPanData((prev) => ({ ...prev, panNumber: panValidation.normalized, gstin: data.data[0].gstin }));
         }
       } else {
         setError(data.message || 'No active GSTINs found for this PAN.');
         setFetchedGstins([]);
       }
     } catch (err) {
-      const errMsg = err.response?.data?.message || err.message || 'Unknown error';
-      setError(errMsg);
+      const errMsg = formatPanGstVerificationError(err);
+      setError(errMsg || GST_ERROR_MESSAGES.SERVICE_UNAVAILABLE);
       setFetchedGstins([]);
     } finally {
       setFetchingGstins(false);
@@ -1412,12 +1424,23 @@ function App() {
 
   const handleVerifyPan = async (e) => {
     e.preventDefault();
+    const panValidation = validatePanFormat(panData.panNumber);
+    if (!panValidation.valid) {
+      setError(panValidation.error);
+      return;
+    }
     setLoading(true);
+    setError('');
     try {
+      const cleanGstin = typeof panData.gstin === 'string' ? panData.gstin.trim().toUpperCase() : '';
+      const cleanName = typeof panData.panName === 'string' ? panData.panName.trim() : '';
       const res = await axios.post(
         `${API_BASE}/verification/verify-pan/${panData.emailId}`,
-        { pan: panData.panNumber, name: panData.panName, gstin: panData.gstin },
-        { headers: { Authorization: `Bearer ${accessToken}` } }
+        { pan: panValidation.normalized, name: cleanName, gstin: cleanGstin },
+        {
+          headers: { Authorization: `Bearer ${accessToken}` },
+          _suppressSessionExpiredCallback: true,
+        }
       );
       if (res.data.success) {
         setShowPanModal(false);
@@ -1429,7 +1452,7 @@ function App() {
         });
       }
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to verify PAN');
+      setError(formatPanGstVerificationError(err) || GST_ERROR_MESSAGES.SERVICE_UNAVAILABLE);
     } finally {
       setLoading(false);
     }
