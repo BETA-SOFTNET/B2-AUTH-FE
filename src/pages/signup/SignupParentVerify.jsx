@@ -132,6 +132,8 @@ const SignupParentVerify = () => {
                   onClick={() => {
                     if (parentOtpSent) {
                       setParentOtpSent(false);
+                      setFormData((prev) => ({ ...prev, parentOtp: '' }));
+                      if (setError) setError('');
                     } else {
                       setView('signup-child');
                     }

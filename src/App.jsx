@@ -129,6 +129,12 @@ import {
   validateChangePasswordForm,
 } from './services/changePassword';
 import {
+  formatParentOtpError,
+  normalizeParentEmail,
+  sendParentOtp as sendParentOtpRequest,
+  verifyParentOtp as verifyParentOtpRequest,
+} from './services/parentOtp';
+import {
   LOGIN_REQUEST_TIMEOUT_MS,
   buildAccountUserDataFromLogin,
   formatLoginRequestError,
@@ -335,6 +341,7 @@ function App() {
   const profileReqSeqRef = useRef(0);
   const revokeExternalInFlightRef = useRef(new Set());
   const externalSessionsReqSeqRef = useRef(0);
+  const parentOtpInFlightRef = useRef(false);
   const [showAddAuthModal, setShowAddAuthModal] = useState(false);
   const [addAuthMode, setAddAuthMode] = useState('scan'); // 'scan' or 'manual'
   const [manualAuthData, setManualAuthData] = useState({ name: '', secret: '' });
@@ -2736,49 +2743,62 @@ function App() {
 
   const handleSendParentOtp = async (e) => {
     e.preventDefault();
-    if (!formData.parentEmail || !formData.parentEmail.trim()) {
-      setError('Parent email is required');
-      return;
-    }
-    
-    if (!formData.parentEmail.trim().toLowerCase().endsWith('@bnxmail.com')) {
-      setError('Parent email must be a valid @bnxmail.com address');
-      return;
-    }
+    if (parentOtpInFlightRef.current) return;
+
+    parentOtpInFlightRef.current = true;
     setLoading(true);
     setError('');
     try {
-      const res = await axios.post(`${API_BASE}/auth/child/send-parent-otp`, { parentEmail: formData.parentEmail });
-      if (res.data.success) {
-        setParentOtpSent(true);
-      }
+      const result = await sendParentOtpRequest({
+        axiosInstance: axios,
+        apiBase: API_BASE,
+        parentName: formData.parentName,
+        parentEmail: formData.parentEmail,
+        parentPhone: formData.parentPhone,
+      });
+      setFormData((prev) => ({
+        ...prev,
+        parentName: result.parentName,
+        parentEmail: result.parentEmail,
+        parentPhone: result.parentPhone,
+        parentOtp: '',
+      }));
+      setParentOtpSent(true);
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to send OTP to parent');
+      setParentOtpSent(false);
+      setError(formatParentOtpError(err, 'send'));
     } finally {
+      parentOtpInFlightRef.current = false;
       setLoading(false);
     }
   };
 
   const handleVerifyParentOtp = async (e) => {
     e.preventDefault();
-    if (!formData.parentOtp || !formData.parentOtp.trim()) {
-      setError('Please enter the verification code');
-      return;
-    }
+    if (parentOtpInFlightRef.current) return;
+
+    parentOtpInFlightRef.current = true;
     setLoading(true);
     setError('');
     try {
-      const res = await axios.post(`${API_BASE}/auth/child/verify-parent-otp`, { 
-        parentEmail: formData.parentEmail, 
-        otp: formData.parentOtp 
+      const result = await verifyParentOtpRequest({
+        axiosInstance: axios,
+        apiBase: API_BASE,
+        parentEmail: formData.parentEmail,
+        otp: formData.parentOtp,
       });
-      if (res.data.success) {
-        setFormData(prev => ({ ...prev, username: '', emailName: '' }));
-        setView('signup-mail');
-      }
+      setFormData((prev) => ({
+        ...prev,
+        parentEmail: result.parentEmail,
+        parentOtp: '',
+        username: '',
+        emailName: '',
+      }));
+      setView('signup-mail');
     } catch (err) {
-      setError(err.response?.data?.message || 'Invalid or expired OTP');
+      setError(formatParentOtpError(err, 'verify'));
     } finally {
+      parentOtpInFlightRef.current = false;
       setLoading(false);
     }
   };
@@ -2891,7 +2911,7 @@ function App() {
     };
 
     if (signupType === 'CHILD') {
-      payload.parentEmail = formData.parentEmail;
+      payload.parentEmail = normalizeParentEmail(formData.parentEmail);
     }
 
     if (signupType === 'BUSINESS') {
