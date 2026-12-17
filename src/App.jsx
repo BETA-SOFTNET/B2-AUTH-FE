@@ -3438,6 +3438,7 @@ function App() {
         resolveSelectedAccountProfile(validSession, resolvedUser, {
           sessionEpoch: switchEpochRef.value,
         }),
+      isSwitchCurrent: () => switchEpochRef.value === authManager.getSessionEpoch(),
       isSessionActive: (activeTok) =>
         switchEpochRef.value === authManager.getSessionEpoch() && isTokenStillActive(activeTok),
       commitSwitchedSession: (validSession, resolvedUser) => {
@@ -3473,6 +3474,7 @@ function App() {
           setAsActive: true,
           preserveExistingRefreshToken: true,
         });
+        accountsRef.current = updatedAccounts;
         setAccounts(updatedAccounts);
         setAccessToken(nextToken);
         setProfileData(resolvedUser);

@@ -193,6 +193,7 @@ export async function runAccountSwitchFlow({
   cancelPendingRequests,
   ensureValidSession,
   resolveProfileBeforeNavigation,
+  isSwitchCurrent,
   isSessionActive,
   commitSwitchedSession,
   navigateAfterSwitch,
@@ -221,6 +222,10 @@ export async function runAccountSwitchFlow({
 
   try {
     const validSession = await ensureValidSession(account);
+    if (typeof isSwitchCurrent === 'function' && !isSwitchCurrent()) {
+      throw new axios.CanceledError('Account switch superseded before commit');
+    }
+
     const nextToken = validSession?.accessToken || '';
     let resolvedUser = validSession?.userData || targetUser;
     const candidateAccounts = validSession?.accounts || storedAccounts;
@@ -238,7 +243,7 @@ export async function runAccountSwitchFlow({
 
     if (typeof resolveProfileBeforeNavigation === 'function') {
       resolvedUser = (await resolveProfileBeforeNavigation(validSession, resolvedUser)) || resolvedUser;
-      if (typeof isSessionActive === 'function' && !isSessionActive(nextToken)) {
+      if (typeof isSwitchCurrent === 'function' && !isSwitchCurrent()) {
         throw new axios.CanceledError('Account switched during profile resolution');
       }
     }

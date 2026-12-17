@@ -411,10 +411,17 @@ test('shouldShowBusinessOnboarding and needsProfileFetchForSwitch never treat mi
 
 test('switching to an existing Business account awaits backend profile status when uncertain and opens dashboard when onboarded', async () => {
   const localStorage = createMemoryStorage();
+  const personalToken = makeJwt({ userId: 101, sub: 'personal@bnxmail.com', expOffsetSec: 3600 });
   const bizToken = makeJwt({ userId: 404, sub: 'biz@acme.com', expOffsetSec: 3600 });
   const incompleteBizToken = makeJwt({ userId: 405, sub: 'newbiz@acme.com', expOffsetSec: 3600 });
 
-  // Stored Business account has missing onboarded (undefined) and stale false from an older cache
+  // Active session starts on Personal Account; stored Business account has missing onboarded (undefined)
+  upsertAccountInStorage(localStorage, {
+    token: personalToken,
+    refreshToken: 'ref-personal',
+    userData: { userId: 101, email: 'personal@bnxmail.com', firstName: 'Personal', lastName: 'User', accountType: 'PUBLIC', isPrimary: true },
+    setAsActive: true,
+  });
   upsertAccountInStorage(localStorage, {
     token: bizToken,
     refreshToken: 'ref-biz',
@@ -438,6 +445,7 @@ test('switching to an existing Business account awaits backend profile status wh
 
   const routedViews = [];
   let profileFetchCount = 0;
+  let activeProfileState = { userId: 101, email: 'personal@bnxmail.com', accountType: 'PUBLIC' };
 
   const client = axios.create({
     adapter: async (config) => {
@@ -491,31 +499,56 @@ test('switching to an existing Business account awaits backend profile status wh
     return merged;
   };
 
-  // 1. Personal -> existing Business (missing onboarded in storage): awaits /users/me, gets onboarded: true -> opens dashboard
+  const commitSwitch = (validSession, resolvedUser) => {
+    upsertAccountInStorage(localStorage, {
+      token: validSession.accessToken,
+      refreshToken: validSession.refreshToken || '',
+      userData: resolvedUser,
+      setAsActive: true,
+      preserveExistingRefreshToken: true,
+    });
+    activeProfileState = resolvedUser;
+  };
+
+  // 1. Personal -> existing Business (missing onboarded in storage): uses real active-token guard after commit,
+  // awaits /users/me, commits Business active session, and opens dashboard
+  const r1EpochRef = { value: manager.getSessionEpoch() };
   const r1 = await runAccountSwitchFlow({
     account: { token: bizToken, refreshToken: 'ref-biz', userData: { userId: 404, email: 'biz@acme.com', accountType: 'BUSINESS' } },
     switchInFlightRef,
-    cancelPendingRequests: () => {},
+    cancelPendingRequests: (reason) => {
+      manager.cancelPendingRequests(reason);
+      r1EpochRef.value = manager.getSessionEpoch();
+    },
     ensureValidSession: (acc) => manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
     resolveProfileBeforeNavigation: resolveBeforeNav,
-    isSessionActive: () => true,
-    commitSwitchedSession: () => {},
+    isSwitchCurrent: () => r1EpochRef.value === manager.getSessionEpoch(),
+    isSessionActive: (tok) => r1EpochRef.value === manager.getSessionEpoch() && manager.getActiveAccessToken() === tok,
+    commitSwitchedSession: commitSwitch,
     navigateAfterSwitch: (u) => routedViews.push(shouldShowBusinessOnboarding(u) ? 'signup-business-onboarding' : 'dashboard'),
   });
   assert.equal(r1.ok, true);
   assert.equal(r1.userData.onboarded, true);
+  assert.equal(activeProfileState.userId, 404);
+  assert.equal(activeProfileState.accountType, 'BUSINESS');
+  assert.equal(manager.getActiveAccessToken(), bizToken);
   assert.equal(routedViews[0], 'dashboard');
   assert.equal(profileFetchCount, 1);
 
   // 2. Switching to the same Business account again after onboarded: true was persisted skips redundant /users/me call
+  const r2EpochRef = { value: manager.getSessionEpoch() };
   const r2 = await runAccountSwitchFlow({
     account: { token: bizToken, refreshToken: 'ref-biz', userData: r1.userData },
     switchInFlightRef,
-    cancelPendingRequests: () => {},
+    cancelPendingRequests: (reason) => {
+      manager.cancelPendingRequests(reason);
+      r2EpochRef.value = manager.getSessionEpoch();
+    },
     ensureValidSession: (acc) => manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
     resolveProfileBeforeNavigation: resolveBeforeNav,
-    isSessionActive: () => true,
-    commitSwitchedSession: () => {},
+    isSwitchCurrent: () => r2EpochRef.value === manager.getSessionEpoch(),
+    isSessionActive: (tok) => r2EpochRef.value === manager.getSessionEpoch() && manager.getActiveAccessToken() === tok,
+    commitSwitchedSession: commitSwitch,
     navigateAfterSwitch: (u) => routedViews.push(shouldShowBusinessOnboarding(u) ? 'signup-business-onboarding' : 'dashboard'),
   });
   assert.equal(r2.ok, true);
@@ -523,14 +556,19 @@ test('switching to an existing Business account awaits backend profile status wh
   assert.equal(profileFetchCount, 1);
 
   // 3. Switching to genuinely incomplete Business account still shows onboarding when backend confirms onboarded: false
+  const r3EpochRef = { value: manager.getSessionEpoch() };
   const r3 = await runAccountSwitchFlow({
     account: { token: incompleteBizToken, refreshToken: 'ref-newbiz', userData: { userId: 405, email: 'newbiz@acme.com', accountType: 'BUSINESS', onboarded: false } },
     switchInFlightRef,
-    cancelPendingRequests: () => {},
+    cancelPendingRequests: (reason) => {
+      manager.cancelPendingRequests(reason);
+      r3EpochRef.value = manager.getSessionEpoch();
+    },
     ensureValidSession: (acc) => manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
     resolveProfileBeforeNavigation: resolveBeforeNav,
-    isSessionActive: () => true,
-    commitSwitchedSession: () => {},
+    isSwitchCurrent: () => r3EpochRef.value === manager.getSessionEpoch(),
+    isSessionActive: (tok) => r3EpochRef.value === manager.getSessionEpoch() && manager.getActiveAccessToken() === tok,
+    commitSwitchedSession: commitSwitch,
     navigateAfterSwitch: (u) => routedViews.push(shouldShowBusinessOnboarding(u) ? 'signup-business-onboarding' : 'dashboard'),
   });
   assert.equal(r3.ok, true);
