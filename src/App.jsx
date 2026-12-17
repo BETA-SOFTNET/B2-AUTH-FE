@@ -2813,9 +2813,6 @@ function App() {
         parentName: formData.parentName,
         parentEmail: formData.parentEmail,
         parentPhone: formData.parentPhone,
-        accessToken,
-        accounts,
-        activeProfile: profileData,
       });
       setFormData((prev) => ({
         ...prev,
@@ -2847,10 +2844,6 @@ function App() {
         apiBase: API_BASE,
         parentEmail: formData.parentEmail,
         otp: formData.parentOtp,
-        accessToken,
-        accounts,
-        activeProfile: profileData,
-        validateEligibility: true,
       });
       setFormData((prev) => ({
         ...prev,
