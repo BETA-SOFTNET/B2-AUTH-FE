@@ -1515,3 +1515,71 @@ test('does not blindly retry timed-out /auth/refresh or /users/me calls', async 
     eject();
   }
 });
+
+test('refreshAccountSession coalesces canonical account key aliases into a single refresh request and skips 504 double-retry on /users/me', async () => {
+  const localStorage = createMemoryStorage();
+  const apiBase = 'https://api.bnxmail.com/api';
+  const biz = { userId: 505, email: 'biz@acme.com', username: 'biz', accountType: 'BUSINESS' };
+  const expiredToken = makeJwt({ sub: biz.email, userId: biz.userId, expOffsetSec: -60 });
+  const freshToken = makeJwt({ sub: biz.email, userId: biz.userId, expOffsetSec: 900 });
+  const validRefresh = makeJwt({ sub: biz.email, userId: biz.userId, expOffsetSec: 86400 });
+
+  upsertAccountInStorage(localStorage, { token: expiredToken, refreshToken: validRefresh, userData: biz });
+
+  let refreshCount = 0;
+  let meCount = 0;
+  const client = axios.create({
+    adapter: async (config) => {
+      if (config.url === `${apiBase}/auth/refresh`) {
+        refreshCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return {
+          status: 200,
+          data: { success: true, data: { ...biz, accessToken: freshToken, refreshToken: validRefresh } },
+          headers: {},
+          config,
+        };
+      }
+      if (config.url === `${apiBase}/users/me`) {
+        meCount += 1;
+        const err = new Error('Gateway Timeout');
+        err.response = { status: 504, data: { message: 'Gateway Timeout' } };
+        throw err;
+      }
+      throw new Error(`Unexpected URL: ${config.url}`);
+    },
+  });
+
+  const manager = createAuthSessionManager({
+    axiosInstance: client,
+    apiBase,
+    localStorageObj: localStorage,
+  });
+  const eject = manager.installInterceptors();
+
+  try {
+    // Concurrent refreshes requested via __active__, email key, and id key coalesce to 1 network request
+    const [r1, r2, r3] = await Promise.all([
+      manager.refreshAccountSession('__active__'),
+      manager.refreshAccountSession('email:biz@acme.com'),
+      manager.refreshAccountSession('id:505'),
+    ]);
+    assert.equal(refreshCount, 1);
+    assert.equal(r1.accessToken, freshToken);
+    assert.equal(r2.accessToken, freshToken);
+    assert.equal(r3.accessToken, freshToken);
+
+    // 504 Gateway Timeout on /users/me must NOT double-retry into a ~30s wait
+    await assert.rejects(
+      () =>
+        manager.ensureValidAccessTokenForAccount(
+          { token: freshToken, refreshToken: validRefresh, userData: biz },
+          { verifyWithBackend: true }
+        ),
+      (err) => err?.response?.status === 504
+    );
+    assert.equal(meCount, 1);
+  } finally {
+    eject();
+  }
+});

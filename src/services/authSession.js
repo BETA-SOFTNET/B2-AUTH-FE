@@ -682,7 +682,15 @@ export const findStoredAccount = (storage, accountOrKey) => {
   const accounts = readStoredAccounts(storage);
   if (!accountOrKey) return null;
   if (typeof accountOrKey === 'string') {
-    return accounts.find((acc) => getAccountKey(acc) === accountOrKey || normalizeAccountEmail(acc?.userData?.email) === normalizeAccountEmail(accountOrKey)) || null;
+    const cleanKey = accountOrKey.trim();
+    const emailCandidate = cleanKey.startsWith('email:') ? cleanKey.slice(6) : cleanKey;
+    return (
+      accounts.find(
+        (acc) =>
+          getAccountKey(acc) === cleanKey ||
+          normalizeAccountEmail(acc?.userData?.email) === normalizeAccountEmail(emailCandidate)
+      ) || null
+    );
   }
   return accounts.find((acc) => isSameAccountEntry(acc, accountOrKey.userData || accountOrKey)) || null;
 };
@@ -988,11 +996,22 @@ export function createAuthSessionManager({
     };
   };
 
+  const resolveCanonicalAccountKey = (rawAccountKey, explicitUserData = null) => {
+    const resolved = resolveAccountCredentials(rawAccountKey);
+    const user = explicitUserData || resolved.userData;
+    const derived = getAccountKey(user);
+    if (derived) return derived;
+    const claims = parseJwtClaims(resolved.token || '');
+    if (claims?.userId !== undefined && claims?.userId !== null) return `id:${claims.userId}`;
+    if (claims?.sub) return `email:${normalizeAccountEmail(claims.sub)}`;
+    return rawAccountKey || getActiveAccountKey() || '__active__';
+  };
+
   const refreshAccountSession = async (
     rawAccountKey,
     { refreshToken: explicitRefreshToken, userData: explicitUserData, failedToken = '', epoch = sessionEpoch } = {}
   ) => {
-    const accountKey = rawAccountKey || getActiveAccountKey() || '__active__';
+    const accountKey = resolveCanonicalAccountKey(rawAccountKey, explicitUserData);
 
     if (refreshPromises.has(accountKey)) {
       return refreshPromises.get(accountKey);
@@ -1191,7 +1210,7 @@ export function createAuthSessionManager({
     const isRetryableVerifyFailure = (err) => {
       if (isCancelledError(err)) return false;
       const status = err?.response?.status;
-      return status === 502 || status === 503 || status === 504;
+      return status === 502 || status === 503;
     };
 
     try {

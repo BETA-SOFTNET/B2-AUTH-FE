@@ -128,6 +128,14 @@ import {
   submitChangePasswordRequest,
   validateChangePasswordForm,
 } from './services/changePassword';
+import {
+  LOGIN_REQUEST_TIMEOUT_MS,
+  buildAccountUserDataFromLogin,
+  formatLoginRequestError,
+  performDeduplicatedFetch,
+  runAccountSwitchFlow,
+  runDirectDashboardLoginCompletion,
+} from './services/loginFlow';
 
 const AuthenticatorCode = ({ secret }) => {
   const [code, setCode] = useState('000000');
@@ -316,6 +324,11 @@ function App() {
   });
   const authAccountsReqSeqRef = useRef(0);
   const authAccountsInFlightRef = useRef({ token: '', promise: null });
+  const emailsInFlightRef = useRef({ token: '', promise: null });
+  const sessionsInFlightRef = useRef({ token: '', promise: null });
+  const externalSessionsInFlightRef = useRef({ token: '', promise: null });
+  const recoveryInfoInFlightRef = useRef({ token: '', promise: null });
+  const switchAccountInFlightRef = useRef(false);
   const disable2FAInFlightRef = useRef(false);
   const changePasswordInFlightRef = useRef(false);
   const gstVerifyInFlightRef = useRef(false);
@@ -472,6 +485,10 @@ function App() {
     setSettingsData(null);
     authAccountsReqSeqRef.current += 1;
     authAccountsInFlightRef.current = { token: '', promise: null };
+    emailsInFlightRef.current = { token: '', promise: null };
+    sessionsInFlightRef.current = { token: '', promise: null };
+    externalSessionsInFlightRef.current = { token: '', promise: null };
+    recoveryInfoInFlightRef.current = { token: '', promise: null };
     disable2FAInFlightRef.current = false;
     changePasswordInFlightRef.current = false;
     gstVerifyInFlightRef.current = false;
@@ -858,9 +875,14 @@ function App() {
             }
             const accKey = getAccountKey(acc);
             if (!accKey) continue;
+            const needsTokenCheck = !acc.token || isTokenExpiredOrExpiringSoon(acc.token, 30000);
+            if (!needsTokenCheck) {
+              markAccountConfirmedSignedIn(acc.userData || accKey);
+              continue;
+            }
             try {
               const verified = await authManager.ensureValidAccessTokenForAccount(acc, {
-                verifyWithBackend: true,
+                verifyWithBackend: false,
               });
               if (
                 cancelled ||
@@ -1238,78 +1260,84 @@ function App() {
   // API CALLS
   const fetchEmails = async (token, { fallbackProfile = null, accountKey = '', suppressSessionExpired = false } = {}) => {
     if (!token) return;
-    setEmailsLoading(true);
-    try {
-      const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
-      const res = await axios.get(`${API_BASE}/emails/list`, {
-        headers: { Authorization: `Bearer ${token}` },
-        ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
-        ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
-      });
-      if (!isTokenStillActive(token)) return;
-      if (res.data.success) {
-        const emailsList = res.data.data.emails || [];
-        setUserEmails(emailsList);
-        const safeProfile =
-          fallbackProfile ||
-          (profileData && isSameAccountEntry({ userData: profileData }, { token }) ? profileData : null);
-        if (safeProfile) {
-          syncAuthenticatedAccountMetadata(token, { emails: emailsList, profile: safeProfile });
+    return performDeduplicatedFetch(emailsInFlightRef, token, async () => {
+      setEmailsLoading(true);
+      try {
+        const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
+        const res = await axios.get(`${API_BASE}/emails/list`, {
+          headers: { Authorization: `Bearer ${token}` },
+          ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
+          ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
+        });
+        if (!isTokenStillActive(token)) return;
+        if (res.data.success) {
+          const emailsList = res.data.data.emails || [];
+          setUserEmails(emailsList);
+          const safeProfile =
+            fallbackProfile ||
+            (profileData && isSameAccountEntry({ userData: profileData }, { token }) ? profileData : null);
+          if (safeProfile) {
+            syncAuthenticatedAccountMetadata(token, { emails: emailsList, profile: safeProfile });
+          }
+        }
+      } catch (err) {
+        if (!isCancelledError(err)) {
+          console.error("Failed to fetch emails", err?.response?.status || err?.message);
+        }
+      } finally {
+        if (isTokenStillActive(token)) {
+          setEmailsLoading(false);
+          setEmailsLoaded(true);
         }
       }
-    } catch (err) {
-      if (!isCancelledError(err)) {
-        console.error("Failed to fetch emails", err?.response?.status || err?.message);
-      }
-    } finally {
-      if (isTokenStillActive(token)) {
-        setEmailsLoading(false);
-        setEmailsLoaded(true);
-      }
-    }
+    });
   };
 
   const fetchSessions = async (token, { accountKey = '', suppressSessionExpired = false } = {}) => {
     if (!token) return;
-    try {
-      const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
-      const res = await axios.get(`${API_BASE}/auth/sessions`, {
-        headers: { Authorization: `Bearer ${token}` },
-        ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
-        ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
-      });
-      if (!isTokenStillActive(token)) return;
-      if (res.data.success) {
-        setSessions(res.data.data);
+    return performDeduplicatedFetch(sessionsInFlightRef, token, async () => {
+      try {
+        const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
+        const res = await axios.get(`${API_BASE}/auth/sessions`, {
+          headers: { Authorization: `Bearer ${token}` },
+          ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
+          ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
+        });
+        if (!isTokenStillActive(token)) return;
+        if (res.data.success) {
+          setSessions(res.data.data);
+        }
+      } catch (err) {
+        if (!isCancelledError(err)) {
+          console.error("Failed to fetch sessions", err?.response?.status || err?.message);
+        }
       }
-    } catch (err) {
-      if (!isCancelledError(err)) {
-        console.error("Failed to fetch sessions", err?.response?.status || err?.message);
-      }
-    }
+    });
   };
 
   const fetchExternalSessions = async (token, { accountKey = '', suppressSessionExpired = false } = {}) => {
     if (!token) return;
-    const reqSeq = ++externalSessionsReqSeqRef.current;
-    try {
-      const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
-      const res = await axios.get(`${API_BASE}/auth/sessions/external`, {
-        headers: { Authorization: `Bearer ${token}` },
-        ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
-        ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
-      });
-      if (reqSeq !== externalSessionsReqSeqRef.current || !isTokenStillActive(token)) {
-        return;
+    return performDeduplicatedFetch(externalSessionsInFlightRef, token, async () => {
+      const reqSeq = ++externalSessionsReqSeqRef.current;
+      try {
+        const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
+        const res = await axios.get(`${API_BASE}/auth/sessions/external`, {
+          headers: { Authorization: `Bearer ${token}` },
+          ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
+          ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
+        });
+        if (reqSeq !== externalSessionsReqSeqRef.current || !isTokenStillActive(token)) {
+          return;
+        }
+        if (res.data.success) {
+          setExternalSessions(filterActiveExternalSessions(res.data.data));
+        }
+      } catch (err) {
+        if (!isCancelledError(err)) {
+          console.error("Failed to fetch external sessions", err?.response?.status || err?.message);
+        }
       }
-      if (res.data.success) {
-        setExternalSessions(filterActiveExternalSessions(res.data.data));
-      }
-    } catch (err) {
-      if (!isCancelledError(err)) {
-        console.error("Failed to fetch external sessions", err?.response?.status || err?.message);
-      }
-    }
+    });
   };
 
   const handleRevokeSession = async (sessionId) => {
@@ -1548,25 +1576,27 @@ function App() {
 
   const fetchRecoveryInfo = async (token, { accountKey = '', suppressSessionExpired = false } = {}) => {
     if (!token) return { success: false, data: null };
-    try {
-      const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
-      const res = await axios.get(`${API_BASE}/users/recovery`, {
-        headers: { Authorization: `Bearer ${token}` },
-        ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
-        ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
-      });
-      if (!isTokenStillActive(token)) return { success: false, data: null };
-      if (res.data.success) {
-        setRecoveryInfo(res.data.data);
-        return { success: true, data: res.data.data };
+    return performDeduplicatedFetch(recoveryInfoInFlightRef, token, async () => {
+      try {
+        const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
+        const res = await axios.get(`${API_BASE}/users/recovery`, {
+          headers: { Authorization: `Bearer ${token}` },
+          ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
+          ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
+        });
+        if (!isTokenStillActive(token)) return { success: false, data: null };
+        if (res.data.success) {
+          setRecoveryInfo(res.data.data);
+          return { success: true, data: res.data.data };
+        }
+        return { success: false, data: null };
+      } catch (err) {
+        if (!isCancelledError(err)) {
+          console.error("Failed to fetch recovery info", err?.response?.status || err?.message);
+        }
+        return { success: false, data: null };
       }
-      return { success: false, data: null };
-    } catch (err) {
-      if (!isCancelledError(err)) {
-        console.error("Failed to fetch recovery info", err?.response?.status || err?.message);
-      }
-      return { success: false, data: null };
-    }
+    });
   };
 
   const authenticatorAccounts = filterAuthenticatorAccountsForSession({
@@ -2078,27 +2108,7 @@ function App() {
       return false;
     }
 
-    const displayName = [authData.firstName, authData.lastName].filter(Boolean).join(' ').trim()
-      || authData.fullName
-      || authData.name
-      || authData.username
-      || '';
-
-    const accountUserData = {
-      userId: authData.userId ?? identityCheck.claims?.userId ?? null,
-      email: authData.email,
-      username: authData.username,
-      firstName: authData.firstName,
-      lastName: authData.lastName,
-      fullName: authData.fullName || displayName,
-      name: authData.name || displayName,
-      accountType: authData.accountType,
-      isPrimary: resolvePrimaryStatusFromApi(authData, []),
-      role: authData.role,
-      onboarded: authData.onboarded,
-      mailboxes: authData.mailboxes,
-      profilePictureUrl: authData.profilePictureUrl,
-    };
+    const accountUserData = buildAccountUserDataFromLogin(authData, identityCheck.claims);
 
     const resolvedAccountKey = getAccountKey(accountUserData);
     const loginEpoch = authManager.getSessionEpoch();
@@ -2165,122 +2175,126 @@ function App() {
     }
 
     if (isB2AuthFlow || isRecoveryFallback) {
-      let verifiedToken = token;
-      let verifiedProfile = accountUserData;
+      const verifyIncompleteRecoverySession = async (currentToken, currentProfile) => {
+        let verifiedToken = currentToken;
+        const verifyNewSessionWithMe = () =>
+          axios.get(`${API_BASE}/users/me`, {
+            headers: { Authorization: `Bearer ${verifiedToken}` },
+            _accountKey: resolvedAccountKey,
+            _expectedUserData: accountUserData,
+            _sessionEpoch: loginEpoch,
+            _suppressSessionExpiredCallback: true,
+          });
 
-      const verifyNewSessionWithMe = () =>
-        axios.get(`${API_BASE}/users/me`, {
-          headers: { Authorization: `Bearer ${verifiedToken}` },
-          _accountKey: resolvedAccountKey,
-          _expectedUserData: accountUserData,
-          _sessionEpoch: loginEpoch,
-          _suppressSessionExpiredCallback: true,
-        });
-
-      try {
-        let meRes;
         try {
-          meRes = await verifyNewSessionWithMe();
-        } catch (firstMeErr) {
-          if (isCancelledError(firstMeErr) || loginEpoch !== authManager.getSessionEpoch()) {
-            return false;
+          const meRes = await verifyNewSessionWithMe();
+          if (loginEpoch !== authManager.getSessionEpoch()) {
+            return { ok: false };
           }
-          if (isTransientNetworkOrServerError(firstMeErr)) {
-            await new Promise((resolve) => setTimeout(resolve, 150));
-            if (loginEpoch !== authManager.getSessionEpoch()) {
-              return false;
-            }
-            meRes = await verifyNewSessionWithMe();
+
+          if (!meRes?.data?.success || !meRes?.data?.data) {
+            authManager.clearActiveSessionStorage();
+            unmarkAccountConfirmedSignedIn(resolvedAccountKey);
+            setAccessToken('');
+            setError('Unable to verify your login session. Please try again.');
+            return { ok: false };
+          }
+
+          const profile = meRes.data.data;
+          if (!isSameAccountEntry({ userData: accountUserData, token: verifiedToken }, profile)) {
+            const updated = clearExpiredAccountInStorage(localStorage, accountUserData, { removeAccountEntry: true });
+            authManager.clearActiveSessionStorage();
+            unmarkAccountConfirmedSignedIn(resolvedAccountKey);
+            setAccounts(updated);
+            setAccessToken('');
+            setError('Authenticated account identity mismatch. Please try again.');
+            return { ok: false };
+          }
+
+          const latestActiveToken = authManager.getActiveAccessToken();
+          if (latestActiveToken && (!resolvedAccountKey || doesTokenMatchAccount(latestActiveToken, accountUserData, readStoredAccounts()))) {
+            verifiedToken = latestActiveToken;
+          }
+          if (!isTokenStillActive(verifiedToken)) {
+            return { ok: false };
+          }
+
+          return {
+            ok: true,
+            token: verifiedToken,
+            profile: { ...currentProfile, ...profile },
+          };
+        } catch (meErr) {
+          if (isCancelledError(meErr) || loginEpoch !== authManager.getSessionEpoch()) {
+            return { ok: false };
+          }
+          if (isGenuineAuthFailure(meErr) || meErr?.response?.status === 403) {
+            const updated = clearExpiredAccountInStorage(localStorage, accountUserData, { removeAccountEntry: true });
+            setAccounts(updated);
           } else {
-            throw firstMeErr;
+            authManager.clearActiveSessionStorage();
           }
-        }
-
-        if (loginEpoch !== authManager.getSessionEpoch()) {
-          return false;
-        }
-
-        if (!meRes?.data?.success || !meRes?.data?.data) {
-          authManager.clearActiveSessionStorage();
           unmarkAccountConfirmedSignedIn(resolvedAccountKey);
           setAccessToken('');
-          setError('Unable to verify your login session. Please try again.');
-          return false;
+          const classified = classifyAuthRequestError(meErr);
+          setError(classified.message || 'Unable to verify your login session. Please try again.');
+          return { ok: false };
         }
+      };
 
-        const profile = meRes.data.data;
-        if (!isSameAccountEntry({ userData: accountUserData, token: verifiedToken }, profile)) {
-          const updated = clearExpiredAccountInStorage(localStorage, accountUserData, { removeAccountEntry: true });
-          authManager.clearActiveSessionStorage();
-          unmarkAccountConfirmedSignedIn(resolvedAccountKey);
-          setAccounts(updated);
-          setAccessToken('');
-          setError('Authenticated account identity mismatch. Please try again.');
-          return false;
-        }
-
-        const latestActiveToken = authManager.getActiveAccessToken();
-        if (latestActiveToken && (!resolvedAccountKey || doesTokenMatchAccount(latestActiveToken, accountUserData, readStoredAccounts()))) {
-          verifiedToken = latestActiveToken;
-        }
-        if (!isTokenStillActive(verifiedToken)) {
-          return false;
-        }
-
-        verifiedProfile = { ...accountUserData, ...profile };
-      } catch (meErr) {
-        if (isCancelledError(meErr) || loginEpoch !== authManager.getSessionEpoch()) {
-          return false;
-        }
-        if (isGenuineAuthFailure(meErr) || meErr?.response?.status === 403) {
-          const updated = clearExpiredAccountInStorage(localStorage, accountUserData, { removeAccountEntry: true });
-          setAccounts(updated);
-        } else {
-          authManager.clearActiveSessionStorage();
-        }
-        unmarkAccountConfirmedSignedIn(resolvedAccountKey);
-        setAccessToken('');
-        const classified = classifyAuthRequestError(meErr);
-        setError(classified.message || 'Unable to verify your login session. Please try again.');
-        return false;
-      }
-
-      const verifiedKey = getAccountKey(verifiedProfile) || resolvedAccountKey;
-      markAccountConfirmedSignedIn(verifiedKey);
-      setAccessToken(verifiedToken);
-      setProfileData(verifiedProfile);
-      syncAuthenticatedAccountMetadata(verifiedToken, { profile: verifiedProfile });
-      setFormData(prev => ({
-        ...prev,
-        identifier: verifiedProfile.email || authData.email || prev.identifier,
-        firstName: verifiedProfile.firstName || authData.firstName || '',
-        lastName: verifiedProfile.lastName || authData.lastName || '',
-        password: '',
-        otp: '',
-      }));
-
-      fetchEmails(verifiedToken, {
-        fallbackProfile: verifiedProfile,
-        accountKey: verifiedKey,
-        suppressSessionExpired: true,
+      return runDirectDashboardLoginCompletion({
+        authData,
+        initialToken: token,
+        initialProfile: accountUserData,
+        isRecoveryFallback,
+        verifyWithMe: verifyIncompleteRecoverySession,
+        isSessionActive: (activeTok) =>
+          loginEpoch === authManager.getSessionEpoch() && isTokenStillActive(activeTok),
+        commitSession: (activeTok, verifiedProfile) => {
+          const verifiedKey = getAccountKey(verifiedProfile) || resolvedAccountKey;
+          markAccountConfirmedSignedIn(verifiedKey);
+          setAccessToken(activeTok);
+          setProfileData(verifiedProfile);
+          setFormData(prev => ({
+            ...prev,
+            identifier: verifiedProfile.email || authData.email || prev.identifier,
+            firstName: verifiedProfile.firstName || authData.firstName || '',
+            lastName: verifiedProfile.lastName || authData.lastName || '',
+            password: '',
+            otp: '',
+          }));
+        },
+        navigateAfterLogin: (verifiedProfile) => {
+          if (verifiedProfile.accountType === 'BUSINESS' && !verifiedProfile.onboarded) {
+            setView('signup-business-onboarding');
+            if (window.location.pathname !== '/') {
+              navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
+            }
+          } else {
+            setView('dashboard');
+            if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
+              navigate('/dashboard', { replace: true });
+            }
+          }
+        },
+        fetchEssentialEmails: (activeTok, verifiedProfile) => {
+          const verifiedKey = getAccountKey(verifiedProfile) || resolvedAccountKey;
+          return fetchEmails(activeTok, {
+            fallbackProfile: verifiedProfile,
+            accountKey: verifiedKey,
+            suppressSessionExpired: true,
+          });
+        },
+        hydrateSecondaryDashboard: (activeTok, verifiedProfile) => {
+          const verifiedKey = getAccountKey(verifiedProfile) || resolvedAccountKey;
+          return Promise.allSettled([
+            fetchSessions(activeTok, { accountKey: verifiedKey, suppressSessionExpired: true }),
+            fetchExternalSessions(activeTok, { accountKey: verifiedKey, suppressSessionExpired: true }),
+            fetchRecoveryInfo(activeTok, { accountKey: verifiedKey, suppressSessionExpired: true }),
+            fetchAuthenticatorAccounts(activeTok, { accountKey: verifiedKey, suppressSessionExpired: true }),
+          ]);
+        },
       });
-      fetchSessions(verifiedToken, { accountKey: verifiedKey, suppressSessionExpired: true });
-      fetchExternalSessions(verifiedToken, { accountKey: verifiedKey, suppressSessionExpired: true });
-      fetchRecoveryInfo(verifiedToken, { accountKey: verifiedKey, suppressSessionExpired: true });
-      fetchAuthenticatorAccounts(verifiedToken, { accountKey: verifiedKey, suppressSessionExpired: true });
-
-      if (verifiedProfile.accountType === 'BUSINESS' && !verifiedProfile.onboarded) {
-        setView('signup-business-onboarding');
-        if (window.location.pathname !== '/') {
-          navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
-        }
-      } else {
-        setView('dashboard');
-        if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
-          navigate('/dashboard', { replace: true });
-        }
-      }
-      return true;
     }
 
     markAccountConfirmedSignedIn(resolvedAccountKey);
@@ -2330,7 +2344,7 @@ function App() {
           currentOAuth.registrationMode || registrationMode
         ),
         authManager.ensureValidAccessTokenForAccount(account, {
-          verifyWithBackend: true,
+          verifyWithBackend: Boolean(activeClientId),
         }),
       ]);
       if (selectEpoch !== authManager.getSessionEpoch()) {
@@ -2399,22 +2413,42 @@ function App() {
         return;
       }
 
-      fetchEmails(activeToken, { fallbackProfile: resolvedUser, accountKey: selectedKey, suppressSessionExpired: true });
-      fetchSessions(activeToken, { accountKey: selectedKey, suppressSessionExpired: true });
-      fetchExternalSessions(activeToken, { accountKey: selectedKey, suppressSessionExpired: true });
-      fetchRecoveryInfo(activeToken, { accountKey: selectedKey, suppressSessionExpired: true });
-      fetchAuthenticatorAccounts(activeToken, { accountKey: selectedKey, suppressSessionExpired: true });
-      if (resolvedUser?.accountType === 'BUSINESS' && !resolvedUser?.onboarded) {
-        setView('signup-business-onboarding');
-        if (window.location.pathname !== '/') {
-          navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
-        }
-      } else {
-        setView('dashboard');
-        if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
-          navigate('/dashboard', { replace: true });
-        }
-      }
+      await runDirectDashboardLoginCompletion({
+        authData: {
+          accessToken: activeToken,
+          userId: resolvedUser?.userId ?? resolvedUser?.id,
+          email: resolvedUser?.email,
+          accountType: resolvedUser?.accountType,
+        },
+        initialToken: activeToken,
+        initialProfile: resolvedUser,
+        isRecoveryFallback: false,
+        isSessionActive: (tok) =>
+          selectEpoch === authManager.getSessionEpoch() && isTokenStillActive(tok),
+        commitSession: () => {},
+        navigateAfterLogin: (verifiedProfile) => {
+          if (verifiedProfile?.accountType === 'BUSINESS' && !verifiedProfile?.onboarded) {
+            setView('signup-business-onboarding');
+            if (window.location.pathname !== '/') {
+              navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
+            }
+          } else {
+            setView('dashboard');
+            if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
+              navigate('/dashboard', { replace: true });
+            }
+          }
+        },
+        fetchEssentialEmails: (tok, verifiedProfile) =>
+          fetchEmails(tok, { fallbackProfile: verifiedProfile, accountKey: selectedKey, suppressSessionExpired: true }),
+        hydrateSecondaryDashboard: (tok) =>
+          Promise.allSettled([
+            fetchSessions(tok, { accountKey: selectedKey, suppressSessionExpired: true }),
+            fetchExternalSessions(tok, { accountKey: selectedKey, suppressSessionExpired: true }),
+            fetchRecoveryInfo(tok, { accountKey: selectedKey, suppressSessionExpired: true }),
+            fetchAuthenticatorAccounts(tok, { accountKey: selectedKey, suppressSessionExpired: true }),
+          ]),
+      });
     } catch (err) {
       if (isCancelledError(err) || selectEpoch !== authManager.getSessionEpoch()) {
         return;
@@ -2538,6 +2572,8 @@ function App() {
       const loginRes = await axios.post(`${API_BASE}/auth/login`, {
         email: normalizedEmail,
         password: formData.password
+      }, {
+        timeout: LOGIN_REQUEST_TIMEOUT_MS,
       });
 
       if (loginRes.data.success) {
@@ -2560,28 +2596,7 @@ function App() {
       if (isCancelledError(err)) return;
 
       console.error('Login Error:', err?.response?.status || err?.message);
-      if (isTransientNetworkOrServerError(err)) {
-        setError('Unable to connect to server. Please check your connection and try again.');
-        return;
-      }
-
-      const rawMsg = err.response?.data?.message || '';
-      const status = err.response?.status;
-      const isInvalidCredentials =
-        status === 401 ||
-        (status === 400 && /invalid|credentials|incorrect|not found|password|email/i.test(rawMsg)) ||
-        /invalid credentials/i.test(rawMsg) ||
-        /invalid email or password/i.test(rawMsg) ||
-        /incorrect password/i.test(rawMsg) ||
-        /user not found/i.test(rawMsg) ||
-        rawMsg === 'Invalid credentials' ||
-        !rawMsg;
-
-      if (isInvalidCredentials) {
-        setError('Invalid email or password. Please try again.');
-      } else {
-        setError(rawMsg || 'Invalid email or password. Please try again.');
-      }
+      setError(formatLoginRequestError(err));
     } finally {
       loginInFlightRef.current = false;
       setLoading(false);
@@ -2600,6 +2615,8 @@ function App() {
       const res = await axios.post(`${API_BASE}/auth/login/2fa`, {
         tempToken: tempToken,
         code: formData.otp
+      }, {
+        timeout: LOGIN_REQUEST_TIMEOUT_MS,
       });
       if (res.data.success) {
         await finalizeAuthenticatedSession(res.data.data, {
@@ -3325,36 +3342,122 @@ function App() {
   };
 
   const handleSwitchAccount = async (account) => {
-    authManager.cancelPendingRequests('Switching account');
-    setError('');
-    setShowAccountSwitcher(false);
-    try {
-      const validSession = await authManager.ensureValidAccessTokenForAccount(account, {
-        verifyWithBackend: true,
-      });
-      resetInMemoryUserState();
-      authManager.setActiveSessionStorage({
-        token: validSession.accessToken,
-        refreshToken: validSession.refreshToken,
-        userData: validSession.userData || account.userData || null,
-      });
-      if ((validSession.userData || account.userData)?.email) {
-        localStorage.setItem(STORAGE_KEYS.LAST_IDENTIFIER, (validSession.userData || account.userData).email);
-      }
-      setAccessToken(validSession.accessToken);
-      window.location.reload();
-    } catch (err) {
-      if (isCancelledError(err)) return;
-      if (isGenuineAuthFailure(err)) {
-        const updated = clearExpiredAccountInStorage(localStorage, account?.userData || account, {
-          removeAccountEntry: true,
+    const switchEpochRef = { value: authManager.getSessionEpoch() };
+    return runAccountSwitchFlow({
+      account,
+      switchInFlightRef: switchAccountInFlightRef,
+      storedAccounts: accounts,
+      cancelPendingRequests: (reason) => {
+        authManager.cancelPendingRequests(reason);
+        switchEpochRef.value = authManager.getSessionEpoch();
+      },
+      onSwitchStart: () => {
+        setError('');
+        setShowAccountSwitcher(false);
+        setLoading(true);
+      },
+      ensureValidSession: (targetAccount) =>
+        authManager.ensureValidAccessTokenForAccount(targetAccount, {
+          verifyWithBackend: false,
+        }),
+      isSessionActive: (activeTok) =>
+        switchEpochRef.value === authManager.getSessionEpoch() && isTokenStillActive(activeTok),
+      commitSwitchedSession: (validSession, resolvedUser) => {
+        const nextToken = validSession.accessToken;
+        const nextRefresh = validSession.refreshToken || '';
+        const selectedKey = getAccountKey(resolvedUser) || validSession.accountKey;
+
+        setUserEmails([]);
+        setEmailsLoaded(false);
+        setEmailsLoading(true);
+        setSessions([]);
+        setExternalSessions([]);
+        setSettingsData(null);
+        setAuthenticatorAccountsState({ ownerToken: '', ownerUserId: null, items: [] });
+        setRecoveryInfo({ recoveryEmail: '', phoneNumber: '' });
+        authAccountsReqSeqRef.current += 1;
+        authAccountsInFlightRef.current = { token: '', promise: null };
+        emailsInFlightRef.current = { token: '', promise: null };
+        sessionsInFlightRef.current = { token: '', promise: null };
+        externalSessionsInFlightRef.current = { token: '', promise: null };
+        recoveryInfoInFlightRef.current = { token: '', promise: null };
+        profileReqSeqRef.current += 1;
+        externalSessionsReqSeqRef.current += 1;
+
+        markAccountConfirmedSignedIn(selectedKey);
+        if (resolvedUser?.email) {
+          localStorage.setItem(STORAGE_KEYS.LAST_IDENTIFIER, resolvedUser.email);
+        }
+        const updatedAccounts = upsertAccountInStorage(localStorage, {
+          token: nextToken,
+          refreshToken: nextRefresh,
+          userData: resolvedUser,
+          setAsActive: true,
+          preserveExistingRefreshToken: true,
         });
-        setAccounts(updated);
-        handleLogout({ errorMessage: formatSessionExpiredMessage(err, SESSION_EXPIRED_MESSAGE) });
-        return;
-      }
-      setError('Unable to switch accounts right now. Please try again.');
-    }
+        setAccounts(updatedAccounts);
+        setAccessToken(nextToken);
+        setProfileData(resolvedUser);
+        setFormData((prev) => ({
+          ...prev,
+          identifier: resolvedUser?.email || '',
+          firstName: resolvedUser?.firstName || '',
+          lastName: resolvedUser?.lastName || '',
+          password: '',
+          otp: '',
+        }));
+      },
+      navigateAfterSwitch: (resolvedUser) => {
+        const currentOAuth = oauthParamsRef.current;
+        if (resolvedUser?.accountType === 'BUSINESS' && resolvedUser?.onboarded === false) {
+          setView('signup-business-onboarding');
+          if (window.location.pathname !== '/') {
+            navigate(`/${buildOAuthSearchString(currentOAuth)}`, { replace: true });
+          }
+        } else {
+          setView('dashboard');
+          if (!DASHBOARD_ROUTES.has(window.location.pathname)) {
+            navigate('/dashboard', { replace: true });
+          }
+        }
+      },
+      fetchEssentialEmails: (nextToken, resolvedUser) => {
+        const selectedKey = getAccountKey(resolvedUser);
+        return fetchEmails(nextToken, {
+          fallbackProfile: resolvedUser,
+          accountKey: selectedKey,
+          suppressSessionExpired: true,
+        });
+      },
+      hydrateSecondaryDashboard: (nextToken, resolvedUser) => {
+        const selectedKey = getAccountKey(resolvedUser);
+        return Promise.allSettled([
+          fetchSessions(nextToken, { accountKey: selectedKey, suppressSessionExpired: true }),
+          fetchExternalSessions(nextToken, { accountKey: selectedKey, suppressSessionExpired: true }),
+          fetchRecoveryInfo(nextToken, { accountKey: selectedKey, suppressSessionExpired: true }),
+          fetchAuthenticatorAccounts(nextToken, { accountKey: selectedKey, suppressSessionExpired: true }),
+        ]);
+      },
+      onSwitchFailed: (err, targetUser, message) => {
+        if (isGenuineAuthFailure(err)) {
+          const currentActiveUser = profileData || authManager.getActiveUserData();
+          const failedIsCurrentActive =
+            currentActiveUser && isSameAccountEntry({ userData: currentActiveUser }, targetUser);
+          const updated = clearExpiredAccountInStorage(localStorage, targetUser, {
+            removeAccountEntry: false,
+          });
+          setAccounts(updated);
+          if (failedIsCurrentActive) {
+            handleLogout({ errorMessage: formatSessionExpiredMessage(err, SESSION_EXPIRED_MESSAGE) });
+            return;
+          }
+        }
+        setError(message || 'Unable to switch accounts right now. Please try again.');
+      },
+      onSwitchFinally: () => {
+        setLoading(false);
+      },
+    });
   };
 
   const handleSignOutAll = () => {

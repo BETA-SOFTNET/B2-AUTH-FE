@@ -1,0 +1,390 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import axios from 'axios';
+import {
+  createAuthSessionManager,
+  upsertAccountInStorage,
+} from './authSession.js';
+import {
+  LOGIN_REQUEST_TIMEOUT_MS,
+  buildAccountUserDataFromLogin,
+  formatAccountSwitchError,
+  formatLoginRequestError,
+  hasCompleteLoginProfile,
+  performDeduplicatedFetch,
+  runAccountSwitchFlow,
+  runDirectDashboardLoginCompletion,
+} from './loginFlow.js';
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const createMemoryStorage = (initial = {}) => {
+  const store = new Map(Object.entries(initial));
+  return {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, val) => store.set(key, String(val)),
+    removeItem: (key) => store.delete(key),
+    clear: () => store.clear(),
+  };
+};
+
+const makeJwt = ({ sub, userId, expOffsetSec = 900 }) => {
+  const header = globalThis.Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = globalThis.Buffer.from(
+    JSON.stringify({
+      sub,
+      userId,
+      exp: Math.floor(Date.now() / 1000) + expOffsetSec,
+    })
+  ).toString('base64url');
+  return `${header}.${payload}.sig`;
+};
+
+test('hasCompleteLoginProfile and buildAccountUserDataFromLogin extract full identity without /users/me', () => {
+  const loginData = {
+    accessToken: 'tok-1',
+    refreshToken: 'ref-1',
+    userId: 42,
+    username: 'alex',
+    firstName: 'Alex',
+    lastName: 'Roy',
+    email: 'alex@bnxmail.com',
+    accountType: 'PERSONAL',
+    isPrimary: true,
+    role: 'PUBLIC_USER',
+    onboarded: true,
+    mailboxes: [{ emailId: 10, email: 'alex@bnxmail.com', isPrimary: true }],
+    profilePictureUrl: 'https://api.bnxmail.com/uploads/profiles/a.png',
+  };
+
+  assert.equal(hasCompleteLoginProfile(loginData), true);
+  assert.equal(hasCompleteLoginProfile({ accessToken: 'tok-only' }), false);
+
+  const built = buildAccountUserDataFromLogin(loginData);
+  assert.equal(built.userId, 42);
+  assert.equal(built.email, 'alex@bnxmail.com');
+  assert.equal(built.fullName, 'Alex Roy');
+  assert.equal(built.accountType, 'PERSONAL');
+  assert.equal(built.isPrimary, true);
+  assert.equal(built.onboarded, true);
+});
+
+test('runDirectDashboardLoginCompletion navigates promptly without blocking on /users/me and defers secondary fetches', async () => {
+  const events = [];
+  const authData = {
+    accessToken: 'tok-fast',
+    userId: 7,
+    firstName: 'Sam',
+    lastName: 'Lee',
+    email: 'sam@bnxmail.com',
+    accountType: 'PERSONAL',
+    isPrimary: true,
+    onboarded: true,
+    mailboxes: [{ emailId: 1, email: 'sam@bnxmail.com', isPrimary: true }],
+  };
+  const initialProfile = buildAccountUserDataFromLogin(authData);
+
+  const simulatedLoginMs = 120;
+  const simulatedUsersMeMs = 180;
+  const tBeforeStart = performance.now();
+  await delay(simulatedLoginMs);
+  await delay(simulatedUsersMeMs);
+  const baselineMs = performance.now() - tBeforeStart;
+
+  let verifyMeCalls = 0;
+  const tAfterStart = performance.now();
+  await delay(simulatedLoginMs);
+  const result = await runDirectDashboardLoginCompletion({
+    authData,
+    initialToken: authData.accessToken,
+    initialProfile,
+    isRecoveryFallback: false,
+    verifyWithMe: async () => {
+      verifyMeCalls += 1;
+      await delay(simulatedUsersMeMs);
+      return { ok: true, token: authData.accessToken, profile: initialProfile };
+    },
+    isSessionActive: () => true,
+    commitSession: () => {
+      events.push('commitSession');
+    },
+    navigateAfterLogin: () => {
+      events.push('navigateAfterLogin');
+    },
+    fetchEssentialEmails: async () => {
+      events.push('emails:start');
+      await delay(30);
+      events.push('emails:done');
+    },
+    hydrateSecondaryDashboard: async () => {
+      events.push('secondary:start');
+      await delay(20);
+      events.push('secondary:done');
+    },
+  });
+  const optimizedMs = performance.now() - tAfterStart;
+
+  assert.equal(result, true);
+  assert.equal(verifyMeCalls, 0);
+  assert.deepEqual(events.slice(0, 3), ['commitSession', 'navigateAfterLogin', 'emails:start']);
+  assert.ok(
+    optimizedMs < baselineMs - 100,
+    `Expected optimized flow (${optimizedMs.toFixed(1)}ms) faster than baseline (${baselineMs.toFixed(1)}ms)`
+  );
+
+  await delay(80);
+  assert.deepEqual(events, [
+    'commitSession',
+    'navigateAfterLogin',
+    'emails:start',
+    'emails:done',
+    'secondary:start',
+    'secondary:done',
+  ]);
+});
+
+test('runAccountSwitchFlow switches across Personal, Business, and Child accounts without /users/me or page reload', async () => {
+  const localStorage = createMemoryStorage();
+  const apiBase = 'https://api.bnxmail.com/api';
+
+  const personal = {
+    userId: 101,
+    email: 'person@bnxmail.com',
+    username: 'person',
+    firstName: 'Pat',
+    lastName: 'User',
+    accountType: 'PERSONAL',
+    onboarded: true,
+    isPrimary: true,
+  };
+  const business = {
+    userId: 202,
+    email: 'owner@acmecorp.com',
+    username: 'owner',
+    firstName: 'Boss',
+    lastName: 'Corp',
+    accountType: 'BUSINESS',
+    onboarded: true,
+    isPrimary: true,
+  };
+  const child = {
+    userId: 303,
+    email: 'kid@bnxmail.com',
+    username: 'kid',
+    firstName: 'Junior',
+    lastName: 'User',
+    accountType: 'CHILD',
+    onboarded: true,
+    isPrimary: false,
+  };
+
+  const personalToken = makeJwt({ sub: personal.email, userId: personal.userId, expOffsetSec: 900 });
+  const businessExpiredToken = makeJwt({ sub: business.email, userId: business.userId, expOffsetSec: -60 });
+  const businessFreshToken = makeJwt({ sub: business.email, userId: business.userId, expOffsetSec: 900 });
+  const businessRefresh = makeJwt({ sub: business.email, userId: business.userId, expOffsetSec: 86400 });
+  const childToken = makeJwt({ sub: child.email, userId: child.userId, expOffsetSec: 900 });
+  const childRefresh = makeJwt({ sub: child.email, userId: child.userId, expOffsetSec: 86400 });
+
+  upsertAccountInStorage(localStorage, { token: childToken, refreshToken: childRefresh, userData: child });
+  upsertAccountInStorage(localStorage, {
+    token: businessExpiredToken,
+    refreshToken: businessRefresh,
+    userData: business,
+  });
+  upsertAccountInStorage(localStorage, { token: personalToken, refreshToken: 'ref-p', userData: personal });
+
+  let usersMeCalls = 0;
+  let refreshCalls = 0;
+  const client = axios.create({
+    adapter: async (config) => {
+      if (config.url === `${apiBase}/users/me`) {
+        usersMeCalls += 1;
+        const err = new Error('Simulated slow/broken /users/me for business/child');
+        err.response = { status: 500, data: { message: 'Lazy proxy / duplicate profile failure' } };
+        throw err;
+      }
+      if (config.url === `${apiBase}/auth/refresh`) {
+        refreshCalls += 1;
+        return {
+          status: 200,
+          data: {
+            success: true,
+            data: {
+              ...business,
+              accessToken: businessFreshToken,
+              refreshToken: businessRefresh,
+              accessTokenExpiresIn: 900,
+            },
+          },
+          headers: {},
+          config,
+        };
+      }
+      throw new Error(`Unexpected URL: ${config.url}`);
+    },
+  });
+
+  const manager = createAuthSessionManager({
+    axiosInstance: client,
+    apiBase,
+    localStorageObj: localStorage,
+  });
+
+  let activeState = { token: personalToken, user: personal };
+  const switchInFlightRef = { current: false };
+
+  const performSwitch = async (targetAccount) => {
+    const entry = { token: targetAccount.token, refreshToken: targetAccount.refreshToken, userData: targetAccount.userData };
+    return runAccountSwitchFlow({
+      account: entry,
+      switchInFlightRef,
+      cancelPendingRequests: (r) => manager.cancelPendingRequests(r),
+      ensureValidSession: (acc) =>
+        manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
+      isSessionActive: (tok) => activeState.token === tok,
+      commitSwitchedSession: (validSession, resolvedUser) => {
+        manager.setActiveSessionStorage({
+          token: validSession.accessToken,
+          refreshToken: validSession.refreshToken,
+          userData: resolvedUser,
+        });
+        activeState = { token: validSession.accessToken, user: resolvedUser };
+      },
+      navigateAfterSwitch: () => {},
+      fetchEssentialEmails: () => Promise.resolve(),
+      hydrateSecondaryDashboard: () => Promise.resolve(),
+    });
+  };
+
+  // All 6 transitions across Personal, Business, and Child
+  const transitions = [
+    // Personal -> Business (refreshes expired token via /auth/refresh cleanly)
+    { token: businessExpiredToken, refreshToken: businessRefresh, userData: business, expectId: 202, expectType: 'BUSINESS' },
+    // Business -> Child (reuses valid child session without password/refresh)
+    { token: childToken, refreshToken: childRefresh, userData: child, expectId: 303, expectType: 'CHILD' },
+    // Child -> Business (reuses newly refreshed business token!)
+    { token: businessFreshToken, refreshToken: businessRefresh, userData: business, expectId: 202, expectType: 'BUSINESS' },
+    // Business -> Personal
+    { token: personalToken, refreshToken: 'ref-p', userData: personal, expectId: 101, expectType: 'PERSONAL' },
+    // Personal -> Child
+    { token: childToken, refreshToken: childRefresh, userData: child, expectId: 303, expectType: 'CHILD' },
+    // Child -> Personal
+    { token: personalToken, refreshToken: 'ref-p', userData: personal, expectId: 101, expectType: 'PERSONAL' },
+  ];
+
+  for (const step of transitions) {
+    const res = await performSwitch(step);
+    assert.equal(res.ok, true);
+    assert.equal(activeState.user.userId, step.expectId);
+    assert.equal(activeState.user.accountType, step.expectType);
+    assert.equal(manager.getActiveUserData()?.userId, step.expectId);
+  }
+
+  assert.equal(usersMeCalls, 0);
+  assert.equal(refreshCalls, 1);
+});
+
+test('runAccountSwitchFlow preserves active account on failure and blocks duplicate clicks during in-flight switch', async () => {
+  const switchInFlightRef = { current: false };
+  let cancelCalls = 0;
+  let ensureCalls = 0;
+  let commitCalls = 0;
+  let activeAccount = { userId: 101, email: 'person@bnxmail.com', accountType: 'PERSONAL' };
+
+  const p1 = runAccountSwitchFlow({
+    account: { token: 'tok-b', userData: { userId: 202, email: 'biz@acme.com', accountType: 'BUSINESS' } },
+    switchInFlightRef,
+    cancelPendingRequests: () => {
+      cancelCalls += 1;
+    },
+    ensureValidSession: async () => {
+      ensureCalls += 1;
+      await delay(30);
+      const err = new Error('timeout of 15000ms exceeded');
+      err.code = 'ECONNABORTED';
+      throw err;
+    },
+    commitSwitchedSession: () => {
+      commitCalls += 1;
+      activeAccount = { userId: 202 };
+    },
+    onSwitchFailed: () => {},
+  });
+
+  // Immediate duplicate click while switch is in flight must be ignored without cancelling active request
+  const p2 = runAccountSwitchFlow({
+    account: { token: 'tok-b', userData: { userId: 202, email: 'biz@acme.com', accountType: 'BUSINESS' } },
+    switchInFlightRef,
+    cancelPendingRequests: () => {
+      cancelCalls += 1;
+    },
+    ensureValidSession: async () => {
+      ensureCalls += 1;
+      return {};
+    },
+    commitSwitchedSession: () => {
+      commitCalls += 1;
+    },
+  });
+
+  const [res1, res2] = await Promise.all([p1, p2]);
+  assert.equal(res1.ok, false);
+  assert.match(res1.error, /timed out/i);
+  assert.equal(res2.inFlight, true);
+  assert.equal(cancelCalls, 1);
+  assert.equal(ensureCalls, 1);
+  assert.equal(commitCalls, 0);
+  assert.equal(activeAccount.userId, 101); // Previous active account preserved
+
+  assert.equal(
+    formatAccountSwitchError({ isSessionExpired: true, response: { status: 401 } }),
+    'The selected account session has expired. Please sign in to that account again.'
+  );
+  assert.equal(
+    formatAccountSwitchError({ response: { status: 403, data: { message: 'Account suspended' } } }),
+    'Account suspended'
+  );
+});
+
+test('performDeduplicatedFetch coalesces concurrent calls per token and allows new calls after completion', async () => {
+  const ref = { current: { token: '', promise: null } };
+  let calls = 0;
+
+  const task = async () => {
+    calls += 1;
+    await delay(20);
+    return calls;
+  };
+
+  const [r1, r2, r3] = await Promise.all([
+    performDeduplicatedFetch(ref, 'tok-a', task),
+    performDeduplicatedFetch(ref, 'tok-a', task),
+    performDeduplicatedFetch(ref, 'tok-a', task),
+  ]);
+
+  assert.equal(calls, 1);
+  assert.equal(r1, 1);
+  assert.equal(r2, 1);
+  assert.equal(r3, 1);
+
+  const r4 = await performDeduplicatedFetch(ref, 'tok-a', task);
+  assert.equal(calls, 2);
+  assert.equal(r4, 2);
+});
+
+test('formatLoginRequestError classifies timeout, network, invalid credentials, and cancelled requests properly', () => {
+  assert.equal(LOGIN_REQUEST_TIMEOUT_MS, 15000);
+  assert.equal(
+    formatLoginRequestError({ code: 'ECONNABORTED', message: 'timeout of 15000ms exceeded' }),
+    'Login request timed out. Please check your connection and try again.'
+  );
+  assert.equal(
+    formatLoginRequestError({ isAxiosError: true, code: 'ERR_NETWORK' }),
+    'Unable to connect to server. Please check your connection and try again.'
+  );
+  assert.equal(
+    formatLoginRequestError({ response: { status: 401, data: { message: 'Invalid credentials' } } }),
+    'Invalid email or password. Please try again.'
+  );
+  assert.equal(formatLoginRequestError({ code: 'ERR_CANCELED', name: 'CanceledError' }), '');
+});
