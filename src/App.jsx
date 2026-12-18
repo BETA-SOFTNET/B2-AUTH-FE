@@ -93,6 +93,9 @@ import {
   verifySavedRecoveryPhone,
 } from './services/recoveryValidation';
 import {
+  isCliksAppAccountSelection,
+} from './services/accountSelectionUi';
+import {
   resolvePrimaryStatusFromApi,
   syncPrimaryStatusInAccounts,
 } from './services/primaryAccounts';
@@ -309,6 +312,7 @@ function App() {
     accountsRef.current = accounts;
   }, [accounts]);
   const [confirmedSignedInKeys, setConfirmedSignedInKeys] = useState([]);
+  const [cliksAppSignedInKey, setCliksAppSignedInKey] = useState('');
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
 
   const markAccountConfirmedSignedIn = (userOrKey) => {
@@ -321,7 +325,20 @@ function App() {
     const key = typeof userOrKey === 'string' ? userOrKey : getAccountKey(userOrKey);
     if (!key) return;
     setConfirmedSignedInKeys((prev) => prev.filter((item) => item !== key));
+    setCliksAppSignedInKey((prev) => (prev === key ? '' : prev));
   };
+
+  useEffect(() => {
+    const handlePageShow = (event) => {
+      if (event?.persisted) {
+        setCliksAppSignedInKey('');
+      }
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
   const [useSavedAccount, setUseSavedAccount] = useState(!!localStorage.getItem('bnx_last_identifier'));
   const [dashboardTab, setDashboardTab] = useState('emails'); // emails, sessions, settings, activity
   const [show2faRecovery, setShow2faRecovery] = useState(false);
@@ -515,6 +532,7 @@ function App() {
     setRecoveryInfo({ recoveryEmail: '', phoneNumber: '' });
     setShow2faRecovery(false);
     setShowAccountSwitcher(false);
+    setCliksAppSignedInKey('');
     setSuccessMessage('');
   };
 
@@ -1239,6 +1257,7 @@ function App() {
     setRedirectUri(parsed.redirectUri);
     setState(parsed.state);
     setOauthClientConfig(null);
+    setCliksAppSignedInKey('');
     setRegistrationMode(
       resolveClientAccountRestriction({
         clientId: parsed.clientId,
@@ -2234,10 +2253,14 @@ function App() {
           return false;
         }
         markAccountConfirmedSignedIn(resolvedAccountKey);
+        if (isCliksAppAccountSelection({ oauthClientConfig, clientId: activeClientId })) {
+          setCliksAppSignedInKey(resolvedAccountKey);
+        }
         setAccessToken(authResult?.session?.accessToken || token);
         window.location.href = authResult.redirectUrl;
         return true;
       } catch (authErr) {
+        setCliksAppSignedInKey('');
         if (isCancelledError(authErr) || loginEpoch !== authManager.getSessionEpoch()) {
           return false;
         }
@@ -2389,6 +2412,7 @@ function App() {
     const activeState = currentOAuth.state ?? state;
 
     setError('');
+    setCliksAppSignedInKey('');
     selectAccountInFlightRef.current = true;
     setLoading(true);
 
@@ -2487,11 +2511,18 @@ function App() {
           refreshToken: activeRefresh,
           userData: resolvedUser,
         });
+        if (selectEpoch !== authManager.getSessionEpoch()) {
+          return;
+        }
+        if (isCliksAppAccountSelection({ oauthClientConfig, clientId: activeClientId })) {
+          setCliksAppSignedInKey(selectedKey);
+        }
         window.location.href = authResult.redirectUrl;
         return;
       }
 
       if (activeClientId && !activeRedirectUri) {
+        setCliksAppSignedInKey('');
         setError('Invalid OAuth request: missing redirect_uri.');
         return;
       }
@@ -2524,6 +2555,7 @@ function App() {
           ]),
       });
     } catch (err) {
+      setCliksAppSignedInKey('');
       if (isCancelledError(err) || selectEpoch !== authManager.getSessionEpoch()) {
         return;
       }
@@ -3867,7 +3899,7 @@ function App() {
 
 
   const contextValue = {
-    AuthenticatorCode, PasswordRequirements, API_BASE, accessToken, accounts, confirmedSignedInKeys, isAuthInitializing, addAuthMode, authenticatorAccounts,
+    AuthenticatorCode, PasswordRequirements, API_BASE, accessToken, accounts, confirmedSignedInKeys, cliksAppSignedInKey, isAuthInitializing, addAuthMode, authenticatorAccounts,
     businessSignupType, businessTypeData, calculateAge, clientId, customAlert, dashboardTab, emailsLoaded, emailsLoading, error,
     expandedExternalSessionId, expandedSessionId, externalSessions, fetchAuthenticatorAccounts, fetchEmails,
     fetchExternalSessions, fetchFullProfile, fetchRecoveryInfo, fetchSessions, fetchedGstins,

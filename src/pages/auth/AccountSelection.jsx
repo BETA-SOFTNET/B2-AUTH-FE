@@ -2,6 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '../../context/AppContext';
 import { getAccountKey, isSameAccountEntry, isTokenStrictlyExpired, writeStoredAccounts } from '../../services/authSession';
+import { shouldShowAccountSignedInBadge } from '../../services/accountSelectionUi';
 import authLogo from '../../assets/auth2.png';
 import betaLogo from '../../assets/beta2.png';
 import cliksBusinessLogo from '../../assets/cliks-business.png';
@@ -25,7 +26,7 @@ import {
 const AccountSelection = () => {
 
   const {
-    view, setView, customAlert, setCustomAlert, accounts, setAccounts, confirmedSignedInKeys,
+    view, setView, customAlert, setCustomAlert, accounts, setAccounts, confirmedSignedInKeys, cliksAppSignedInKey,
     handleLogin, handleLogout, loading, handleAddAccount, handleRemoveAccount,
     formData, setFormData, handleInputChange, passwordForm, setPasswordForm,
     handleSelectAccount, useSavedAccount, setUseSavedAccount, handleSwitchAccount,
@@ -74,13 +75,15 @@ const AccountSelection = () => {
               <div className="account-list-premium">
                 {accounts.map((acc, index) => {
                   const accKey = getAccountKey(acc);
-                  const isSignedIn = Boolean(
-                    acc.token &&
-                    !isTokenStrictlyExpired(acc.token) &&
-                    Array.isArray(confirmedSignedInKeys) &&
-                    accKey &&
-                    confirmedSignedInKeys.includes(accKey)
-                  );
+                  const isSignedIn = shouldShowAccountSignedInBadge({
+                    account: acc,
+                    accountKey: accKey,
+                    confirmedSignedInKeys,
+                    oauthClientConfig,
+                    clientId,
+                    cliksAppSignedInKey,
+                    isTokenStrictlyExpired,
+                  });
                   return (
                   <div key={acc.userData?.userId || acc.userData?.email || index} className="account-item-card" style={{ opacity: loading ? 0.7 : 1, pointerEvents: loading ? 'none' : 'auto' }}>
                     <div className="account-clickable" onClick={() => !loading && handleSelectAccount(acc)}>
