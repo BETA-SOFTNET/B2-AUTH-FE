@@ -358,6 +358,7 @@ function App() {
   const [usernameSuggestions, setUsernameSuggestions] = useState([]);
   const [signupType, setSignupType] = useState('PERSONAL');
   const [parentOtpSent, setParentOtpSent] = useState(false);
+  const [parentVerifiedEmail, setParentVerifiedEmail] = useState('');
   const [onboardingData, setOnboardingData] = useState({
     username: '',
     password: '',
@@ -1279,6 +1280,7 @@ function App() {
     }));
     setError('');
     setParentOtpSent(false);
+    setParentVerifiedEmail('');
   };
 
   const handleInputChange = (e) => {
@@ -1286,6 +1288,7 @@ function App() {
     if (name === 'parentEmail') {
       setFormData((prev) => ({ ...prev, parentEmail: value, parentOtp: '' }));
       setParentOtpSent(false);
+      setParentVerifiedEmail('');
     } else {
       setFormData((prev) => ({ ...prev, [name]: value }));
     }
@@ -2801,6 +2804,7 @@ function App() {
         return;
       }
       setParentOtpSent(false);
+      setParentVerifiedEmail('');
       setView('signup-parent-verify');
     }
   };
@@ -2812,6 +2816,7 @@ function App() {
     parentOtpInFlightRef.current = true;
     setLoading(true);
     setError('');
+    setParentVerifiedEmail('');
     try {
       const result = await sendParentOtpRequest({
         axiosInstance: axios,
@@ -2851,6 +2856,7 @@ function App() {
         parentEmail: formData.parentEmail,
         otp: formData.parentOtp,
       });
+      setParentVerifiedEmail(result.parentEmail);
       setFormData((prev) => ({
         ...prev,
         parentEmail: result.parentEmail,
@@ -2860,6 +2866,7 @@ function App() {
       }));
       setView('signup-mail');
     } catch (err) {
+      setParentVerifiedEmail('');
       setError(formatParentOtpError(err, 'verify'));
     } finally {
       parentOtpInFlightRef.current = false;
@@ -2961,6 +2968,17 @@ function App() {
       setError('Password does not meet the security requirements');
       signupSubmitRef.current = false;
       return;
+    }
+
+    if (signupType === 'CHILD') {
+      const normalizedParent = normalizeParentEmail(formData.parentEmail);
+      if (!normalizedParent || !parentVerifiedEmail || parentVerifiedEmail !== normalizedParent) {
+        setError("Please verify your parent's email with OTP before creating a Child Account.");
+        setParentOtpSent(false);
+        setView('signup-parent-verify');
+        signupSubmitRef.current = false;
+        return;
+      }
     }
 
     setLoading(true);
@@ -3865,13 +3883,13 @@ function App() {
     handleVerifyAndEnable2FA, handleCancel2FASetup, handleVerifyGst, handleVerifyLogin2fa, handleVerifyMobileOtp, handleVerifyOtp,
     handleVerifyPan, handleVerifyParentOtp, isEditingRecovery, language, leaveLegalPage, loading, manualAuthData,
     mobileOtpStep, normalizeIdentifier, oauthParams, onboardingData, onboardingStep, panData,
-    parentOtpSent, parseUserAgent, passwordForm, primaryBusinessData, primaryBusinessStep, profileData,
+    parentOtpSent, parentVerifiedEmail, parseUserAgent, passwordForm, primaryBusinessData, primaryBusinessStep, profileData,
     recoveryInfo, recoveryOptions, redirectUri, registrationMode, oauthClientConfig, resetSignupForm, saveAccount, selectedRecoveryMethod,
     sessions, setAccessToken, setAccounts, setAddAuthMode, setAuthenticatorAccounts, setBusinessSignupType,
     setBusinessTypeData, setClientId, setCustomAlert, setDashboardTab, setError, setExpandedExternalSessionId,
     setExpandedSessionId, setExternalSessions, setFetchedGstins, setFetchingGstins, setFetchingSignupGstins,
     setFormData, setGstData, setIsEditingRecovery, setLanguage, setLoading, setManualAuthData, setMobileOtpStep,
-    setOnboardingData, setOnboardingStep, setPanData, setParentOtpSent, setPasswordForm, setPrimaryBusinessData,
+    setOnboardingData, setOnboardingStep, setPanData, setParentOtpSent, setParentVerifiedEmail, setPasswordForm, setPrimaryBusinessData,
     setPrimaryBusinessStep, setProfileData, setRecoveryInfo, setRecoveryOptions, setRedirectUri, setRegistrationMode,
     setSelectedRecoveryMethod, setSessions, setSettingsData, setSetup2FACode, setSetup2FAData, setShow2faRecovery,
     setShowAccountSwitcher, setShowAddAuthModal, setShowBusinessTypeModal, setShowChangePasswordModal, setShowGstModal,

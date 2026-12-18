@@ -39,7 +39,7 @@ const SignupParentVerify = () => {
     signupType, setSignupType, handleFileChange, handleProcessQR,
     registrationMode, setRegistrationMode, resetSignupForm,
     handleRegisterProfile, handleVerifyParentOtp, handleSendParentOtp,
-    parentOtpSent, setParentOtpSent, handleSendMobileOtp, handleVerifyMobileOtp,
+    parentOtpSent, setParentOtpSent, setParentVerifiedEmail, handleSendMobileOtp, handleVerifyMobileOtp,
     mobileOtpStep, setMobileOtpStep, handleVerifyGst, gstData, setGstData,
     handleFetchGstins, fetchingGstins, fetchedGstins, handleSelectGstin,
     signupFetchedGstins, setSignupFetchedGstins, fetchingSignupGstins, setFetchingSignupGstins,
@@ -132,6 +132,7 @@ const SignupParentVerify = () => {
                   onClick={() => {
                     if (parentOtpSent) {
                       setParentOtpSent(false);
+                      if (setParentVerifiedEmail) setParentVerifiedEmail('');
                       setFormData((prev) => ({ ...prev, parentOtp: '' }));
                       if (setError) setError('');
                     } else {

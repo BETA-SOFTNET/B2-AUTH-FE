@@ -71,15 +71,39 @@ test('sendParentOtp sends trimmed parent details to entered email and skips auth
   });
 });
 
-test('sendParentOtp surfaces backend validation, eligibility, and cooldown errors cleanly', async () => {
+test('sendParentOtp surfaces Business, Child, eligibility, cooldown, and 503 delivery errors without requiring login or /users/me', async () => {
   const client = axios.create({
     adapter: async (config) => {
+      assert.equal(config.url.endsWith('/users/me'), false);
       const body = JSON.parse(config.data);
+      if (body.parentEmail === 'biz@acmecorp.com') {
+        const err = new Error('Request failed with status code 400');
+        err.response = {
+          status: 400,
+          data: {
+            success: false,
+            message: 'This is a Business Account. You cannot create a Child Account using this account.',
+          },
+        };
+        throw err;
+      }
       if (body.parentEmail === 'child@bnxmail.com') {
         const err = new Error('Request failed with status code 400');
         err.response = {
           status: 400,
           data: { success: false, message: 'A child account cannot be used as a parent email address.' },
+        };
+        throw err;
+      }
+      if (body.parentEmail === 'smtp-outage@bnxmail.com') {
+        const err = new Error('Request failed with status code 503');
+        err.response = {
+          status: 503,
+          data: {
+            success: false,
+            data: 'EMAIL_DELIVERY_UNAVAILABLE',
+            message: 'Unable to send the verification code. Please try again later.',
+          },
         };
         throw err;
       }
@@ -91,6 +115,24 @@ test('sendParentOtp surfaces backend validation, eligibility, and cooldown error
       throw err;
     },
   });
+
+  await assert.rejects(
+    () =>
+      sendParentOtp({
+        axiosInstance: client,
+        apiBase: 'https://api.bnxmail.com/api',
+        parentName: 'Biz Owner',
+        parentEmail: 'biz@acmecorp.com',
+        parentPhone: '9876543210',
+      }),
+    (err) => {
+      assert.equal(
+        formatParentOtpError(err, 'send'),
+        'This is a Business Account. You cannot create a Child Account using this account.'
+      );
+      return true;
+    }
+  );
 
   await assert.rejects(
     () =>
@@ -115,8 +157,32 @@ test('sendParentOtp surfaces backend validation, eligibility, and cooldown error
       sendParentOtp({
         axiosInstance: client,
         apiBase: 'https://api.bnxmail.com/api',
+        parentName: 'Personal User',
+        parentEmail: 'smtp-outage@bnxmail.com',
+        parentPhone: '9876543210',
+      }),
+    (err) => {
+      assert.equal(
+        formatParentOtpError(err, 'send'),
+        'Unable to send the verification code. Please try again later.'
+      );
+      return true;
+    }
+  );
+
+  // Unstructured network error falls back cleanly
+  assert.equal(
+    formatParentOtpError(Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }), 'send'),
+    'Unable to connect to server. Please check your connection and try again.'
+  );
+
+  await assert.rejects(
+    () =>
+      sendParentOtp({
+        axiosInstance: client,
+        apiBase: 'https://api.bnxmail.com/api',
         parentName: 'Parent User',
-        parentEmail: 'other.parent@gmail.com',
+        parentEmail: 'other.parent@bnxmail.com',
         parentPhone: '9876543210',
       }),
     (err) => {

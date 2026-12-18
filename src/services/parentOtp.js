@@ -59,15 +59,16 @@ export const formatParentOtpError = (err, stage = 'send') => {
   if (err?.isValidationError && err.message) {
     return err.message;
   }
-  if (isTransientNetworkOrServerError(err)) {
-    return 'Unable to connect to server. Please check your connection and try again.';
-  }
 
   const backendMsg = typeof err?.response?.data?.message === 'string'
     ? err.response.data.message.trim()
     : '';
   if (backendMsg) {
     return backendMsg;
+  }
+
+  if (isTransientNetworkOrServerError(err)) {
+    return 'Unable to connect to server. Please check your connection and try again.';
   }
 
   const rawMsg = typeof err?.message === 'string' ? err.message.trim() : '';
