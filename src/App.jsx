@@ -2362,6 +2362,7 @@ function App() {
         const verifyNewSessionWithMe = () =>
           axios.get(`${API_BASE}/users/me`, {
             headers: { Authorization: `Bearer ${verifiedToken}` },
+            timeout: LOGIN_REQUEST_TIMEOUT_MS,
             _accountKey: resolvedAccountKey,
             _expectedUserData: accountUserData,
             _sessionEpoch: loginEpoch,
@@ -2762,6 +2763,15 @@ function App() {
 
     const normalizedEmail = normalizeIdentifier(formData.identifier);
     pendingLoginIdentifierRef.current = normalizedEmail;
+    const activeOAuthClientId = oauthParamsRef.current?.clientId || clientId;
+    if (activeOAuthClientId && (!oauthClientConfig || oauthClientConfig.clientId !== activeOAuthClientId)) {
+      // Prefetch trusted OAuth client metadata concurrently with /auth/login rather than sequentially after login
+      void authManager.fetchOAuthClientConfig(activeOAuthClientId).then((trustedCfg) => {
+        if (trustedCfg) {
+          setOauthClientConfig(trustedCfg);
+        }
+      });
+    }
 
     try {
       const loginRes = await axios.post(`${API_BASE}/auth/login`, {
@@ -2806,6 +2816,14 @@ function App() {
     setLoading(true);
     setError('');
     authManager.cancelPendingRequests('Completing 2FA login');
+    const activeOAuthClientId = oauthParamsRef.current?.clientId || clientId;
+    if (activeOAuthClientId && (!oauthClientConfig || oauthClientConfig.clientId !== activeOAuthClientId)) {
+      void authManager.fetchOAuthClientConfig(activeOAuthClientId).then((trustedCfg) => {
+        if (trustedCfg) {
+          setOauthClientConfig(trustedCfg);
+        }
+      });
+    }
     try {
       const res = await axios.post(`${API_BASE}/auth/login/2fa`, {
         tempToken: tempToken,
@@ -2822,11 +2840,7 @@ function App() {
       }
     } catch (err) {
       if (isCancelledError(err)) return;
-      if (isTransientNetworkOrServerError(err)) {
-        setError('Unable to connect to server. Please try again.');
-      } else {
-        setError(err.response?.data?.message || 'Invalid 2FA code');
-      }
+      setError(formatLoginRequestError(err, 'Invalid 2FA code'));
     } finally {
       loginInFlightRef.current = false;
       setLoading(false);

@@ -390,6 +390,14 @@ test('formatLoginRequestError classifies timeout, network, invalid credentials, 
     'Invalid email or password. Please try again.'
   );
   assert.equal(formatLoginRequestError({ code: 'ERR_CANCELED', name: 'CanceledError' }), '');
+  assert.equal(
+    formatLoginRequestError({ code: 'ECONNABORTED', message: 'timeout of 15000ms exceeded' }, 'Invalid 2FA code'),
+    'Login request timed out. Please check your connection and try again.'
+  );
+  assert.equal(
+    formatLoginRequestError({ response: { status: 400, data: { message: 'Invalid 2FA code' } } }, 'Invalid 2FA code'),
+    'Invalid 2FA code'
+  );
 });
 
 test('shouldShowBusinessOnboarding and needsProfileFetchForSwitch never treat missing or undefined onboarded as incomplete', () => {
