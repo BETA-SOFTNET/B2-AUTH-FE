@@ -82,3 +82,20 @@ export function shouldShowAccountSignedInBadge({
 
   return Array.isArray(confirmedSignedInKeys) && confirmedSignedInKeys.includes(accountKey);
 }
+
+/**
+ * Compute per-row clickability and busy styling separately from visual "SIGNED IN" badges
+ * and global loading state so account rows are never disabled on page open or stuck faded.
+ */
+export function getAccountSelectionRowState({ rowKey, selectingAccountKey } = {}) {
+  const activeKey = typeof selectingAccountKey === 'string' ? selectingAccountKey : '';
+  const isBusy = Boolean(activeKey);
+  const isSelected = Boolean(rowKey && activeKey && activeKey === rowKey);
+  return {
+    isBusy,
+    isSelected,
+    clickable: !isBusy,
+    opacity: isSelected ? 0.7 : 1,
+    pointerEvents: isBusy ? 'none' : 'auto',
+  };
+}

@@ -318,6 +318,7 @@ function App() {
   const [cliksAppSelectionFlow, setCliksAppSelectionFlow] = useState(() => createSelectionFlowState(1));
   const cliksAppFlowIdRef = useRef(1);
   const cliksAppSignedInKey = cliksAppSelectionFlow.signedInAccountKey;
+  const [selectingAccountKey, setSelectingAccountKey] = useState('');
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
 
   const resetCliksAppSelectionFlow = () => {
@@ -354,6 +355,9 @@ function App() {
   useEffect(() => {
     const handleBrowserHistoryRestore = () => {
       resetCliksAppSelectionFlow();
+      selectAccountInFlightRef.current = false;
+      setSelectingAccountKey('');
+      setLoading(false);
     };
     window.addEventListener('pageshow', handleBrowserHistoryRestore);
     window.addEventListener('popstate', handleBrowserHistoryRestore);
@@ -559,6 +563,8 @@ function App() {
     setShowChangePasswordModal(false);
     setPasswordForm({ ...INITIAL_PASSWORD_FORM });
     resetCliksAppSelectionFlow();
+    selectAccountInFlightRef.current = false;
+    setSelectingAccountKey('');
     setSuccessMessage('');
   };
 
@@ -658,6 +664,8 @@ function App() {
     resetInMemoryUserState();
     pendingLoginIdentifierRef.current = '';
     setLoading(false);
+    selectAccountInFlightRef.current = false;
+    setSelectingAccountKey('');
     setError('');
     setUseSavedAccount(false);
     setFormData(prev => ({ ...prev, identifier: '', password: '', otp: '' }));
@@ -671,6 +679,8 @@ function App() {
     resetInMemoryUserState();
     pendingLoginIdentifierRef.current = '';
     setLoading(false);
+    selectAccountInFlightRef.current = false;
+    setSelectingAccountKey('');
     setError('');
     setUseSavedAccount(false);
     setFormData(prev => ({ ...prev, password: '', otp: '' }));
@@ -1072,7 +1082,9 @@ function App() {
             }
           }
         };
-        prevalidateOAuthAccounts();
+        if (!isInitialCliksAppFlow) {
+          prevalidateOAuthAccounts();
+        }
         return () => {
           cancelled = true;
         };
@@ -1288,6 +1300,9 @@ function App() {
     if (isCliksAppNavigation) {
       resetCliksAppSelectionFlow();
       setConfirmedSignedInKeys([]);
+      selectAccountInFlightRef.current = false;
+      setSelectingAccountKey('');
+      setLoading(false);
     }
     const current = oauthParamsRef.current || {};
     if (
@@ -2469,17 +2484,20 @@ function App() {
     const activeClientId = currentOAuth.clientId || clientId;
     const activeRedirectUri = currentOAuth.redirectUri || redirectUri;
     const activeState = currentOAuth.state ?? state;
+    const rowSelectionKey = getAccountKey(account) || userData.email || '__selecting__';
+    const cliksFlowIdAtStart = cliksAppFlowIdRef.current;
 
-    setError('');
-    const cliksFlowIdAtStart = resetCliksAppSelectionFlow();
     selectAccountInFlightRef.current = true;
+    setSelectingAccountKey(rowSelectionKey);
     setLoading(true);
-
-    // Cancel any pending requests belonging to a previously active account
-    authManager.cancelPendingRequests('Switching to selected account');
-    const selectEpoch = authManager.getSessionEpoch();
+    let selectEpoch = authManager.getSessionEpoch();
 
     try {
+      setError('');
+
+      // Cancel any pending requests belonging to a previously active account
+      authManager.cancelPendingRequests('Switching to selected account');
+      selectEpoch = authManager.getSessionEpoch();
       const preliminaryRestriction = resolveClientAccountRestriction({
         clientConfig: oauthClientConfig,
         clientId: activeClientId,
@@ -2624,6 +2642,9 @@ function App() {
     } catch (err) {
       resetCliksAppSelectionFlow();
       if (isCancelledError(err) || selectEpoch !== authManager.getSessionEpoch()) {
+        if (selectEpoch === authManager.getSessionEpoch()) {
+          setError('Account selection was interrupted. Please try again.');
+        }
         return;
       }
 
@@ -2650,6 +2671,7 @@ function App() {
       setError(classified.message);
     } finally {
       selectAccountInFlightRef.current = false;
+      setSelectingAccountKey('');
       setLoading(false);
     }
   };
@@ -3966,7 +3988,7 @@ function App() {
 
 
   const contextValue = {
-    AuthenticatorCode, PasswordRequirements, API_BASE, accessToken, accounts, confirmedSignedInKeys, cliksAppSignedInKey, isAuthInitializing, addAuthMode, authenticatorAccounts,
+    AuthenticatorCode, PasswordRequirements, API_BASE, accessToken, accounts, confirmedSignedInKeys, cliksAppSignedInKey, selectingAccountKey, isAuthInitializing, addAuthMode, authenticatorAccounts,
     businessSignupType, businessTypeData, calculateAge, clientId, customAlert, dashboardTab, emailsLoaded, emailsLoading, error,
     expandedExternalSessionId, expandedSessionId, externalSessions, fetchAuthenticatorAccounts, fetchEmails,
     fetchExternalSessions, fetchFullProfile, fetchRecoveryInfo, fetchSessions, fetchedGstins,

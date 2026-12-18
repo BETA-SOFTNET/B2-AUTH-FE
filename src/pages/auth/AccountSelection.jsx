@@ -2,7 +2,7 @@ import React from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '../../context/AppContext';
 import { getAccountKey, isSameAccountEntry, isTokenStrictlyExpired, writeStoredAccounts } from '../../services/authSession';
-import { shouldShowAccountSignedInBadge } from '../../services/accountSelectionUi';
+import { getAccountSelectionRowState, shouldShowAccountSignedInBadge } from '../../services/accountSelectionUi';
 import authLogo from '../../assets/auth2.png';
 import betaLogo from '../../assets/beta2.png';
 import cliksBusinessLogo from '../../assets/cliks-business.png';
@@ -26,7 +26,7 @@ import {
 const AccountSelection = () => {
 
   const {
-    view, setView, customAlert, setCustomAlert, accounts, setAccounts, confirmedSignedInKeys, cliksAppSignedInKey,
+    view, setView, customAlert, setCustomAlert, accounts, setAccounts, confirmedSignedInKeys, cliksAppSignedInKey, selectingAccountKey,
     handleLogin, handleLogout, loading, handleAddAccount, handleRemoveAccount,
     formData, setFormData, handleInputChange, passwordForm, setPasswordForm,
     handleSelectAccount, useSavedAccount, setUseSavedAccount, handleSwitchAccount,
@@ -75,6 +75,11 @@ const AccountSelection = () => {
               <div className="account-list-premium">
                 {accounts.map((acc, index) => {
                   const accKey = getAccountKey(acc);
+                  const rowKey = accKey || acc.userData?.email || String(index);
+                  const rowState = getAccountSelectionRowState({
+                    rowKey,
+                    selectingAccountKey,
+                  });
                   const isSignedIn = shouldShowAccountSignedInBadge({
                     account: acc,
                     accountKey: accKey,
@@ -87,8 +92,12 @@ const AccountSelection = () => {
                     isTokenStrictlyExpired,
                   });
                   return (
-                  <div key={acc.userData?.userId || acc.userData?.email || index} className="account-item-card" style={{ opacity: loading ? 0.7 : 1, pointerEvents: loading ? 'none' : 'auto' }}>
-                    <div className="account-clickable" onClick={() => !loading && handleSelectAccount(acc)}>
+                  <div
+                    key={acc.userData?.userId || acc.userData?.email || index}
+                    className="account-item-card"
+                    style={{ opacity: rowState.opacity, pointerEvents: rowState.pointerEvents }}
+                  >
+                    <div className="account-clickable" onClick={() => rowState.clickable && handleSelectAccount(acc)}>
                       <div className="account-avatar">
                         {acc.userData.firstName?.[0] || acc.userData.name?.[0] || acc.userData.email?.[0]?.toUpperCase() || 'U'}
                       </div>
@@ -100,7 +109,7 @@ const AccountSelection = () => {
                         {isSignedIn && <span className="signed-in-tag">Signed in</span>}
                       </div>
                     </div>
-                    <button className="remove-account-btn" title="Remove account" disabled={loading} onClick={(e) => {
+                    <button type="button" className="remove-account-btn" title="Remove account" disabled={rowState.isBusy} onClick={(e) => {
                       e.stopPropagation();
                       if (handleRemoveAccount) {
                         handleRemoveAccount(acc);
@@ -123,8 +132,9 @@ const AccountSelection = () => {
                 })}
 
                 <button
+                  type="button"
                   className="add-account-action"
-                  disabled={loading}
+                  disabled={Boolean(selectingAccountKey)}
                   onClick={handleUseAnotherAccount}
                 >
                   <div className="add-icon-circle"><Plus size={18} /></div>

@@ -5,6 +5,7 @@ import {
   CLIKS_APP_CLIENT_ID,
   advanceSelectionFlowState,
   createSelectionFlowState,
+  getAccountSelectionRowState,
   isCliksAppAccountSelection,
   markSelectionFlowSignedIn,
   shouldShowAccountSignedInBadge,
@@ -200,4 +201,32 @@ test('Non-cliks-app clients (such as cliks-business with prompt=login) preserve 
     }),
     false
   );
+});
+
+test('getAccountSelectionRowState keeps rows clickable when idle, blocks duplicates while selecting, and recovers on reset', () => {
+  // Initial load / Add Another Account open: both accounts are clickable even with no SIGNED IN labels
+  const idleRowA = getAccountSelectionRowState({ rowKey: 'id:101', selectingAccountKey: '' });
+  const idleRowB = getAccountSelectionRowState({ rowKey: 'id:102', selectingAccountKey: '' });
+  assert.equal(idleRowA.clickable, true);
+  assert.equal(idleRowA.opacity, 1);
+  assert.equal(idleRowA.pointerEvents, 'auto');
+  assert.equal(idleRowB.clickable, true);
+
+  // While Account A is actively authenticating: duplicate clicks are prevented without permanently disabling rows
+  const busyRowA = getAccountSelectionRowState({ rowKey: 'id:101', selectingAccountKey: 'id:101' });
+  const busyRowB = getAccountSelectionRowState({ rowKey: 'id:102', selectingAccountKey: 'id:101' });
+  assert.equal(busyRowA.isBusy, true);
+  assert.equal(busyRowA.isSelected, true);
+  assert.equal(busyRowA.clickable, false);
+  assert.equal(busyRowA.pointerEvents, 'none');
+  assert.equal(busyRowB.isBusy, true);
+  assert.equal(busyRowB.isSelected, false);
+  assert.equal(busyRowB.clickable, false);
+  assert.equal(busyRowB.pointerEvents, 'none');
+
+  // After failure/timeout/cancel clears selectingAccountKey, all rows immediately return to clickable
+  const recoveredA = getAccountSelectionRowState({ rowKey: 'id:101', selectingAccountKey: '' });
+  assert.equal(recoveredA.clickable, true);
+  assert.equal(recoveredA.opacity, 1);
+  assert.equal(recoveredA.pointerEvents, 'auto');
 });
