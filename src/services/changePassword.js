@@ -74,6 +74,28 @@ export function isChangePasswordFormSubmittable(passwordForm) {
   return validateChangePasswordForm(passwordForm).valid;
 }
 
+/**
+ * Gate password update execution so it runs only on explicit Update button click
+ * when no submission is already in flight and all password rules pass.
+ */
+export function shouldSubmitChangePassword({
+  eventType = 'click',
+  isSubmitting = false,
+  passwordForm,
+} = {}) {
+  const validation = validateChangePasswordForm(passwordForm);
+  if (eventType !== 'click' || isSubmitting || !validation.valid) {
+    return {
+      allowed: false,
+      validation,
+    };
+  }
+  return {
+    allowed: true,
+    validation,
+  };
+}
+
 export async function submitChangePasswordRequest({
   axiosInstance = axios,
   apiBase,

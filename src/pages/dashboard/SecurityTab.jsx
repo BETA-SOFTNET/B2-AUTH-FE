@@ -6,6 +6,7 @@ import { filterActiveExternalSessions } from '../../services/externalSessions';
 import {
   INITIAL_PASSWORD_FORM,
   evaluateChangePasswordRequirements,
+  shouldSubmitChangePassword,
   validateChangePasswordForm,
 } from '../../services/changePassword';
 import axios from 'axios';
@@ -581,16 +582,21 @@ const SecurityTab = () => {
   const [showOldPassword, setShowOldPassword] = useState(false);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const changePasswordFormRef = useRef(null);
 
   useEffect(() => {
     return () => {
       setPasswordForm({ ...INITIAL_PASSWORD_FORM });
+      if (setError) setError('');
     };
   }, []);
 
   const startLocalForgotFlow = async () => {
     if (localLoading) return;
+    setPasswordForm({ ...INITIAL_PASSWORD_FORM });
+    setShowOldPassword(false);
+    setShowNewPassword(false);
+    setShowConfirmPassword(false);
+    if (setError) setError('');
     setLocalLoading(true);
     setLocalError('');
     const email = profileData?.email || formData.identifier;
@@ -686,9 +692,6 @@ const SecurityTab = () => {
   };
 
   const resetChangePasswordModalFields = () => {
-    if (changePasswordFormRef.current) {
-      changePasswordFormRef.current.reset();
-    }
     setLocalForgotStep('none');
     setLocalOtp('');
     setLocalNewPassword('');
@@ -713,6 +716,17 @@ const SecurityTab = () => {
 
   const handleChangePasswordSubmit = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
+    const gate = shouldSubmitChangePassword({
+      eventType: e?.type,
+      isSubmitting: Boolean(loading || localLoading),
+      passwordForm,
+    });
+    if (!gate.allowed) {
+      if (e?.type === 'click' && !loading && !localLoading && gate.validation?.error) {
+        setError(gate.validation.error);
+      }
+      return;
+    }
     setLocalError('');
     const result = await handleChangePassword(e);
     if (result?.success) {
@@ -1664,7 +1678,6 @@ const SecurityTab = () => {
                   const reqs = evaluateChangePasswordRequirements(newPwdVal);
                   const upperLowerMet = reqs.upperLowerMet;
                   const changePwdValidation = validateChangePasswordForm(passwordForm);
-                  const accountUsernameHint = profileData?.email || formData?.identifier || '';
 
                   return (
                     <div className="auth-modal-overlay">
@@ -1686,18 +1699,19 @@ const SecurityTab = () => {
                               </button>
                             </div>
 
-                            <form ref={changePasswordFormRef} className="change-pwd-body" onSubmit={handleChangePasswordSubmit} noValidate>
-                              {/* Bind Google Password Manager updates to the active authenticated account */}
-                              <input
-                                type="text"
-                                name="username"
-                                autoComplete="username"
-                                value={accountUsernameHint}
-                                readOnly
-                                tabIndex={-1}
-                                aria-hidden="true"
-                                style={{ position: 'absolute', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none', overflow: 'hidden' }}
-                              />
+                            <form
+                              className="change-pwd-body"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                }
+                              }}
+                              noValidate
+                            >
 
                               {/* Current Password Field */}
                               <div className="change-pwd-field">
@@ -1850,8 +1864,9 @@ const SecurityTab = () => {
                                   Cancel
                                 </button>
                                 <button
-                                  type="submit"
+                                  type="button"
                                   className="btn-change-pwd-submit"
+                                  onClick={handleChangePasswordSubmit}
                                   disabled={loading || localLoading || !changePwdValidation.valid}
                                 >
                                   {loading || localLoading ? (
@@ -1881,7 +1896,7 @@ const SecurityTab = () => {
                                   <p className="change-pwd-subtitle">Choose a method to recover your password.</p>
                                 </div>
                               </div>
-                              <button className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
+                              <button type="button" className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
                                 <X size={16} />
                               </button>
                             </div>
@@ -1946,7 +1961,7 @@ const SecurityTab = () => {
                                   <p className="change-pwd-subtitle">Code sent to {selectedLocalMethod === 'EMAIL' ? localRecoveryOptions.recoveryEmail : localRecoveryOptions.phoneNumber}</p>
                                 </div>
                               </div>
-                              <button className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
+                              <button type="button" className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
                                 <X size={16} />
                               </button>
                             </div>
@@ -1995,7 +2010,7 @@ const SecurityTab = () => {
                                   <p className="change-pwd-subtitle">Set a new password for your B2Auth account.</p>
                                 </div>
                               </div>
-                              <button className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
+                              <button type="button" className="change-pwd-close-btn" onClick={closeChangePasswordModal} aria-label="Close">
                                 <X size={16} />
                               </button>
                             </div>

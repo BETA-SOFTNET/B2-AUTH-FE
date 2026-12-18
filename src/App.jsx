@@ -532,6 +532,8 @@ function App() {
     setRecoveryInfo({ recoveryEmail: '', phoneNumber: '' });
     setShow2faRecovery(false);
     setShowAccountSwitcher(false);
+    setShowChangePasswordModal(false);
+    setPasswordForm({ ...INITIAL_PASSWORD_FORM });
     setCliksAppSignedInKey('');
     setSuccessMessage('');
   };
@@ -2038,6 +2040,8 @@ function App() {
   const handleForgotInModal = () => {
     authManager.cancelPendingRequests('Entered account recovery from modal');
     setShowChangePasswordModal(false);
+    setPasswordForm({ ...INITIAL_PASSWORD_FORM });
+    setError('');
     const email = profileData?.email || formData.identifier;
     setFormData(prev => ({ ...prev, identifier: email }));
     navigate(`/${buildOAuthSearchString(oauthParamsRef.current)}`);

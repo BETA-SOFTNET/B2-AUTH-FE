@@ -4,6 +4,7 @@ import axios from 'axios';
 import {
   evaluateChangePasswordRequirements,
   isChangePasswordFormSubmittable,
+  shouldSubmitChangePassword,
   submitChangePasswordRequest,
   validateChangePasswordForm,
 } from './changePassword.js';
@@ -181,5 +182,78 @@ test('submitChangePasswordRequest rejects invalid forms before calling backend a
         confirmPassword: 'NewStrongPassword1!',
       }),
     (err) => err?.response?.data?.message === 'Incorrect old password'
+  );
+});
+
+test('entering only Current Password ("NOTE") and leaving New/Confirm empty blocks submission and API calls', async () => {
+  const partialForm = {
+    oldPassword: 'NOTE',
+    newPassword: '',
+    confirmPassword: '',
+  };
+
+  assert.equal(isChangePasswordFormSubmittable(partialForm), false);
+  const gateClick = shouldSubmitChangePassword({
+    eventType: 'click',
+    isSubmitting: false,
+    passwordForm: partialForm,
+  });
+  assert.equal(gateClick.allowed, false);
+
+  let apiCalled = false;
+  const mockClient = {
+    post: async () => {
+      apiCalled = true;
+      return { data: { success: true } };
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      submitChangePasswordRequest({
+        axiosInstance: mockClient,
+        apiBase: 'https://api.bnxmail.com/api',
+        accessToken: 'jwt-token',
+        ...partialForm,
+      }),
+    (err) => err.isValidationError === true
+  );
+  assert.equal(apiCalled, false);
+});
+
+test('shouldSubmitChangePassword blocks implicit form submit, keydown, blur, unmount, and in-flight duplicate clicks', () => {
+  const validForm = {
+    oldPassword: 'OldPassword1!',
+    newPassword: 'NewStrongPassword1!',
+    confirmPassword: 'NewStrongPassword1!',
+  };
+
+  for (const eventType of ['submit', 'keydown', 'change', 'blur', 'unmount']) {
+    assert.equal(
+      shouldSubmitChangePassword({
+        eventType,
+        isSubmitting: false,
+        passwordForm: validForm,
+      }).allowed,
+      false
+    );
+  }
+
+  assert.equal(
+    shouldSubmitChangePassword({
+      eventType: 'click',
+      isSubmitting: true,
+      passwordForm: validForm,
+    }).allowed,
+    false
+  );
+
+  assert.equal(
+    shouldSubmitChangePassword({
+      eventType: 'click',
+      isSubmitting: false,
+      passwordForm: validForm,
+    }).allowed,
+    true
   );
 });
