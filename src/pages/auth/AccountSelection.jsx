@@ -53,7 +53,7 @@ const AccountSelection = () => {
     PasswordRequirements, validatePassword, AuthenticatorCode,
     setup2FAData, setSetup2FACode, handleVerifyAndEnable2FA,
     cliksBusinessLogo, cliksLogo, authLogo, bitToolLogo,
-    clientId, accessToken, oauthClientConfig,
+    clientId, accessToken, oauthClientConfig, oauthParams,
     // Note: add more here if needed,
     addAuthMode, authenticatorAccounts, businessSignupType, businessTypeData, calculateAge, dashboardTab, error, expandedExternalSessionId, expandedSessionId, externalSessions, fetchAuthenticatorAccounts, fetchEmails, fetchExternalSessions, fetchFullProfile, fetchRecoveryInfo, fetchSessions, handleAddAuthenticatorAccount, handleBusinessTypeSelect, handleChangePassword, handleDeleteAuthenticatorAccount, handleDisable2FA, handleEnable2FA, handleForgotPasswordClick, handleMailFormSubmit, handleProfileClick, handleRevokeExternalSession, handleRevokeSession, handleSignOutAll, handleVerificationCallback, isEditingRecovery, leaveLegalPage, normalizeIdentifier, onboardingData, onboardingStep, parseUserAgent, profileData, recoveryInfo, redirectUri, saveAccount, sessions, setAccessToken, setAddAuthMode, setAuthenticatorAccounts, setBusinessSignupType, setBusinessTypeData, setClientId, setDashboardTab, setError, setExpandedExternalSessionId, setExpandedSessionId, setExternalSessions, setFetchedGstins, setFetchingGstins, setIsEditingRecovery, setLoading, setOnboardingData, setOnboardingStep, setProfileData, setRecoveryInfo, setRecoveryOptions, setRedirectUri, setSessions, setSettingsData, setSetup2FAData, setShowAddAuthModal, setShowBusinessTypeModal, setShowChangePasswordModal, setShowGstModal, setShowPanModal, setShowSetup2FAModal, setSidebarCategory, setState, setSuccessMessage, setTempToken, setUserEmails, setVerificationStatus, setVerifyPanResult, setVkycUrl, settingsData, setup2FACode, showAddAuthModal, showAlert, showBusinessTypeModal, showChangePasswordModal, showGstModal, showLegalPage, showPanModal, showSetup2FAModal, sidebarCategory, state, successMessage, tempToken, verificationStatus, vkycUrl,} = useAppContext();
 
@@ -80,7 +80,9 @@ const AccountSelection = () => {
                     accountKey: accKey,
                     confirmedSignedInKeys,
                     oauthClientConfig,
+                    oauthParams,
                     clientId,
+                    state,
                     cliksAppSignedInKey,
                     isTokenStrictlyExpired,
                   });

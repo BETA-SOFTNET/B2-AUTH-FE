@@ -93,7 +93,10 @@ import {
   verifySavedRecoveryPhone,
 } from './services/recoveryValidation';
 import {
+  advanceSelectionFlowState,
+  createSelectionFlowState,
   isCliksAppAccountSelection,
+  markSelectionFlowSignedIn,
 } from './services/accountSelectionUi';
 import {
   resolvePrimaryStatusFromApi,
@@ -312,8 +315,26 @@ function App() {
     accountsRef.current = accounts;
   }, [accounts]);
   const [confirmedSignedInKeys, setConfirmedSignedInKeys] = useState([]);
-  const [cliksAppSignedInKey, setCliksAppSignedInKey] = useState('');
+  const [cliksAppSelectionFlow, setCliksAppSelectionFlow] = useState(() => createSelectionFlowState(1));
+  const cliksAppFlowIdRef = useRef(1);
+  const cliksAppSignedInKey = cliksAppSelectionFlow.signedInAccountKey;
   const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
+
+  const resetCliksAppSelectionFlow = () => {
+    const nextFlowId = cliksAppFlowIdRef.current + 1;
+    cliksAppFlowIdRef.current = nextFlowId;
+    setCliksAppSelectionFlow((prev) => ({
+      ...advanceSelectionFlowState(prev),
+      flowId: nextFlowId,
+    }));
+    return nextFlowId;
+  };
+
+  const confirmCliksAppSelectionFlowSignedIn = (flowId, userOrKey) => {
+    const key = typeof userOrKey === 'string' ? userOrKey : getAccountKey(userOrKey);
+    if (!key || flowId !== cliksAppFlowIdRef.current) return;
+    setCliksAppSelectionFlow((prev) => markSelectionFlowSignedIn(prev, { flowId, accountKey: key }));
+  };
 
   const markAccountConfirmedSignedIn = (userOrKey) => {
     const key = typeof userOrKey === 'string' ? userOrKey : getAccountKey(userOrKey);
@@ -325,18 +346,20 @@ function App() {
     const key = typeof userOrKey === 'string' ? userOrKey : getAccountKey(userOrKey);
     if (!key) return;
     setConfirmedSignedInKeys((prev) => prev.filter((item) => item !== key));
-    setCliksAppSignedInKey((prev) => (prev === key ? '' : prev));
+    setCliksAppSelectionFlow((prev) =>
+      prev.signedInAccountKey === key ? createSelectionFlowState(prev.flowId) : prev
+    );
   };
 
   useEffect(() => {
-    const handlePageShow = (event) => {
-      if (event?.persisted) {
-        setCliksAppSignedInKey('');
-      }
+    const handleBrowserHistoryRestore = () => {
+      resetCliksAppSelectionFlow();
     };
-    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('pageshow', handleBrowserHistoryRestore);
+    window.addEventListener('popstate', handleBrowserHistoryRestore);
     return () => {
-      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('pageshow', handleBrowserHistoryRestore);
+      window.removeEventListener('popstate', handleBrowserHistoryRestore);
     };
   }, []);
   const [useSavedAccount, setUseSavedAccount] = useState(!!localStorage.getItem('bnx_last_identifier'));
@@ -458,6 +481,7 @@ function App() {
     const search = buildOAuthSearchString(oauthParamsRef.current);
     window.history.pushState({}, '', `/${search}`);
     if (oauthParamsRef.current?.clientId) {
+      resetCliksAppSelectionFlow();
       const storedAccounts = readStoredAccounts();
       setView(storedAccounts.length > 0 ? 'account-selection' : 'login-email');
       return;
@@ -534,7 +558,7 @@ function App() {
     setShowAccountSwitcher(false);
     setShowChangePasswordModal(false);
     setPasswordForm({ ...INITIAL_PASSWORD_FORM });
-    setCliksAppSignedInKey('');
+    resetCliksAppSelectionFlow();
     setSuccessMessage('');
   };
 
@@ -962,6 +986,15 @@ function App() {
 
     // 1. If it's an OAuth flow (clientId present), ensure expired accounts are never presented as active
     if (parsedOAuth.clientId) {
+      const isInitialCliksAppFlow = isCliksAppAccountSelection({
+        oauthParams: parsedOAuth,
+        clientId: parsedOAuth.clientId,
+        state: parsedOAuth.state,
+      });
+      if (isInitialCliksAppFlow) {
+        setConfirmedSignedInKeys([]);
+        resetCliksAppSelectionFlow();
+      }
       setIsAuthInitializing(false);
       const pruned = pruneExpiredSessionsInStorage(localStorage);
       setAccounts(pruned.accounts);
@@ -989,7 +1022,9 @@ function App() {
             if (!accKey) continue;
             const needsTokenCheck = !acc.token || isTokenExpiredOrExpiringSoon(acc.token, 30000);
             if (!needsTokenCheck) {
-              markAccountConfirmedSignedIn(acc.userData || accKey);
+              if (!isInitialCliksAppFlow) {
+                markAccountConfirmedSignedIn(acc.userData || accKey);
+              }
               continue;
             }
             try {
@@ -1008,7 +1043,9 @@ function App() {
               if (verified?.accessToken && verified.accessToken === localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN)) {
                 setAccessToken(verified.accessToken);
               }
-              markAccountConfirmedSignedIn(verified?.userData || accKey);
+              if (!isInitialCliksAppFlow) {
+                markAccountConfirmedSignedIn(verified?.userData || accKey);
+              }
             } catch (err) {
               if (
                 cancelled ||
@@ -1243,11 +1280,21 @@ function App() {
     if (!parsed.clientId) {
       return;
     }
+    const isCliksAppNavigation = isCliksAppAccountSelection({
+      oauthParams: parsed,
+      clientId: parsed.clientId,
+      state: parsed.state,
+    });
+    if (isCliksAppNavigation) {
+      resetCliksAppSelectionFlow();
+      setConfirmedSignedInKeys([]);
+    }
     const current = oauthParamsRef.current || {};
     if (
       parsed.clientId === (current.clientId || '') &&
       parsed.state === (current.state || '') &&
-      parsed.redirectUri === (current.redirectUri || '')
+      parsed.redirectUri === (current.redirectUri || '') &&
+      parsed.prompt === (current.prompt || '')
     ) {
       return;
     }
@@ -1259,7 +1306,7 @@ function App() {
     setRedirectUri(parsed.redirectUri);
     setState(parsed.state);
     setOauthClientConfig(null);
-    setCliksAppSignedInKey('');
+    resetCliksAppSelectionFlow();
     setRegistrationMode(
       resolveClientAccountRestriction({
         clientId: parsed.clientId,
@@ -1280,7 +1327,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [location.pathname, location.search]);
+  }, [location.key, location.pathname, location.search]);
 
   const resetSignupForm = () => {
     setFormData(prev => ({
@@ -2185,6 +2232,7 @@ function App() {
     const activeClientId = currentOAuth.clientId || clientId;
     const activeRedirectUri = currentOAuth.redirectUri || redirectUri;
     const activeState = currentOAuth.state ?? state;
+    const cliksFlowIdAtStart = cliksAppFlowIdRef.current;
 
     if (!token) {
       setError('Authentication failed. Missing access token.');
@@ -2244,6 +2292,12 @@ function App() {
     }
 
     if (activeClientId && activeRedirectUri) {
+      const isCliksAppFlow = isCliksAppAccountSelection({
+        oauthClientConfig,
+        oauthParams: currentOAuth,
+        clientId: activeClientId,
+        state: activeState,
+      });
       try {
         const authResult = await authManager.authorizeOAuth({
           clientId: activeClientId,
@@ -2256,15 +2310,16 @@ function App() {
         if (loginEpoch !== authManager.getSessionEpoch()) {
           return false;
         }
-        markAccountConfirmedSignedIn(resolvedAccountKey);
-        if (isCliksAppAccountSelection({ oauthClientConfig, clientId: activeClientId })) {
-          setCliksAppSignedInKey(resolvedAccountKey);
+        if (isCliksAppFlow) {
+          confirmCliksAppSelectionFlowSignedIn(cliksFlowIdAtStart, resolvedAccountKey);
+        } else {
+          markAccountConfirmedSignedIn(resolvedAccountKey);
         }
         setAccessToken(authResult?.session?.accessToken || token);
         window.location.href = authResult.redirectUrl;
         return true;
       } catch (authErr) {
-        setCliksAppSignedInKey('');
+        resetCliksAppSelectionFlow();
         if (isCancelledError(authErr) || loginEpoch !== authManager.getSessionEpoch()) {
           return false;
         }
@@ -2416,7 +2471,7 @@ function App() {
     const activeState = currentOAuth.state ?? state;
 
     setError('');
-    setCliksAppSignedInKey('');
+    const cliksFlowIdAtStart = resetCliksAppSelectionFlow();
     selectAccountInFlightRef.current = true;
     setLoading(true);
 
@@ -2480,7 +2535,15 @@ function App() {
       }
 
       const selectedKey = getAccountKey(resolvedUser) || validSession.accountKey;
-      markAccountConfirmedSignedIn(selectedKey);
+      const isCliksAppFlow = isCliksAppAccountSelection({
+        oauthClientConfig,
+        oauthParams: currentOAuth,
+        clientId: activeClientId,
+        state: activeState,
+      });
+      if (!isCliksAppFlow) {
+        markAccountConfirmedSignedIn(selectedKey);
+      }
 
       if (resolvedUser?.email) {
         localStorage.setItem(STORAGE_KEYS.LAST_IDENTIFIER, resolvedUser.email);
@@ -2518,15 +2581,15 @@ function App() {
         if (selectEpoch !== authManager.getSessionEpoch()) {
           return;
         }
-        if (isCliksAppAccountSelection({ oauthClientConfig, clientId: activeClientId })) {
-          setCliksAppSignedInKey(selectedKey);
+        if (isCliksAppFlow) {
+          confirmCliksAppSelectionFlowSignedIn(cliksFlowIdAtStart, selectedKey);
         }
         window.location.href = authResult.redirectUrl;
         return;
       }
 
       if (activeClientId && !activeRedirectUri) {
-        setCliksAppSignedInKey('');
+        resetCliksAppSelectionFlow();
         setError('Invalid OAuth request: missing redirect_uri.');
         return;
       }
@@ -2559,7 +2622,7 @@ function App() {
           ]),
       });
     } catch (err) {
-      setCliksAppSignedInKey('');
+      resetCliksAppSelectionFlow();
       if (isCancelledError(err) || selectEpoch !== authManager.getSessionEpoch()) {
         return;
       }
