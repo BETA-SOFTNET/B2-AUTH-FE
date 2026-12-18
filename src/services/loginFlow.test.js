@@ -583,3 +583,113 @@ test('switching to an existing Business account awaits backend profile status wh
   assert.equal(synced.changed, true);
   assert.equal(synced.accounts[0].userData.onboarded, true);
 });
+
+test('account switch aborts cleanly when refresh times out, preserves active session, and resets guard for retry', async () => {
+  const localStorage = createMemoryStorage();
+  const personalToken = makeJwt({ userId: 101, sub: 'personal@bnxmail.com', expOffsetSec: 3600 });
+  const personalRefreshToken = makeJwt({ userId: 101, sub: 'personal@bnxmail.com', expOffsetSec: 86400 });
+  const bizExpiredToken = makeJwt({ userId: 202, sub: 'biz@acme.com', expOffsetSec: -120 });
+  const bizRefreshToken = makeJwt({ userId: 202, sub: 'biz@acme.com', expOffsetSec: 86400 });
+  const bizFreshToken = makeJwt({ userId: 202, sub: 'biz@acme.com', expOffsetSec: 3600 });
+  const bizFreshRefreshToken = makeJwt({ userId: 202, sub: 'biz@acme.com', expOffsetSec: 86400 });
+
+  upsertAccountInStorage(localStorage, {
+    token: personalToken,
+    refreshToken: personalRefreshToken,
+    userData: { userId: 101, email: 'personal@bnxmail.com', accountType: 'PUBLIC', isPrimary: true },
+    setAsActive: true,
+  });
+  upsertAccountInStorage(localStorage, {
+    token: bizExpiredToken,
+    refreshToken: bizRefreshToken,
+    userData: { userId: 202, email: 'biz@acme.com', accountType: 'BUSINESS', onboarded: true },
+    setAsActive: false,
+  });
+
+  let refreshAttempt = 0;
+  const client = axios.create({
+    adapter: async (config) => {
+      if (config.url.endsWith('/auth/refresh')) {
+        refreshAttempt += 1;
+        if (refreshAttempt === 1) {
+          const timeoutErr = new Error('timeout of 15000ms exceeded');
+          timeoutErr.code = 'ECONNABORTED';
+          throw timeoutErr;
+        }
+        return {
+          status: 200,
+          data: {
+            success: true,
+            data: {
+              accessToken: bizFreshToken,
+              refreshToken: bizFreshRefreshToken,
+              userId: 202,
+              email: 'biz@acme.com',
+              accountType: 'BUSINESS',
+              onboarded: true,
+            },
+          },
+          headers: {},
+          config,
+        };
+      }
+      throw new Error(`Unexpected URL: ${config.url}`);
+    },
+  });
+
+  const manager = createAuthSessionManager({
+    axiosInstance: client,
+    apiBase: 'https://api.bnxmail.com/api',
+    localStorageObj: localStorage,
+  });
+  const switchInFlightRef = { current: false };
+  let activeProfile = { userId: 101, email: 'personal@bnxmail.com', accountType: 'PUBLIC' };
+  let switchedViews = [];
+  let switchErrors = [];
+
+  const attemptSwitch = () => {
+    const epochRef = { value: manager.getSessionEpoch() };
+    return runAccountSwitchFlow({
+      account: {
+        token: bizExpiredToken,
+        refreshToken: bizRefreshToken,
+        userData: { userId: 202, email: 'biz@acme.com', accountType: 'BUSINESS', onboarded: true },
+      },
+      switchInFlightRef,
+      cancelPendingRequests: (reason) => {
+        manager.cancelPendingRequests(reason);
+        epochRef.value = manager.getSessionEpoch();
+      },
+      ensureValidSession: (acc) => manager.ensureValidAccessTokenForAccount(acc, { verifyWithBackend: false }),
+      isSwitchCurrent: () => epochRef.value === manager.getSessionEpoch(),
+      isSessionActive: (tok) => epochRef.value === manager.getSessionEpoch() && manager.getActiveAccessToken() === tok,
+      commitSwitchedSession: (validSession, resolvedUser) => {
+        upsertAccountInStorage(localStorage, {
+          token: validSession.accessToken,
+          refreshToken: validSession.refreshToken,
+          userData: resolvedUser,
+          setAsActive: true,
+        });
+        activeProfile = resolvedUser;
+      },
+      navigateAfterSwitch: (u) => switchedViews.push(shouldShowBusinessOnboarding(u) ? 'signup-business-onboarding' : 'dashboard'),
+      onSwitchFailed: (_err, _user, msg) => switchErrors.push(msg),
+    });
+  };
+
+  // First attempt hits backend /auth/refresh timeout -> keeps Personal session active and resets guard
+  const firstResult = await attemptSwitch();
+  assert.equal(firstResult.ok, false);
+  assert.equal(switchErrors[0], 'Switching accounts timed out. Your current account remains active—please try again.');
+  assert.equal(switchInFlightRef.current, false);
+  assert.equal(activeProfile.userId, 101);
+  assert.equal(manager.getActiveAccessToken(), personalToken);
+
+  // Subsequent attempt succeeds cleanly without reload
+  const secondResult = await attemptSwitch();
+  assert.equal(secondResult.ok, true);
+  assert.equal(switchInFlightRef.current, false);
+  assert.equal(activeProfile.userId, 202);
+  assert.equal(manager.getActiveAccessToken(), bizFreshToken);
+  assert.deepEqual(switchedViews, ['dashboard']);
+});

@@ -779,6 +779,7 @@ function App() {
         _expectedUserData: resolvedUser,
         ...(sessionEpoch !== undefined ? { _sessionEpoch: sessionEpoch } : {}),
         _suppressSessionExpiredCallback: true,
+        timeout: LOGIN_REQUEST_TIMEOUT_MS,
       });
 
       if (sessionEpoch !== undefined && sessionEpoch !== authManager.getSessionEpoch()) {
@@ -1342,6 +1343,7 @@ function App() {
         const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
         const res = await axios.get(`${API_BASE}/emails/list`, {
           headers: { Authorization: `Bearer ${token}` },
+          timeout: LOGIN_REQUEST_TIMEOUT_MS,
           ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
           ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
         });
@@ -1376,6 +1378,7 @@ function App() {
         const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
         const res = await axios.get(`${API_BASE}/auth/sessions`, {
           headers: { Authorization: `Bearer ${token}` },
+          timeout: LOGIN_REQUEST_TIMEOUT_MS,
           ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
           ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
         });
@@ -1399,6 +1402,7 @@ function App() {
         const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
         const res = await axios.get(`${API_BASE}/auth/sessions/external`, {
           headers: { Authorization: `Bearer ${token}` },
+          timeout: LOGIN_REQUEST_TIMEOUT_MS,
           ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
           ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
         });
@@ -1657,6 +1661,7 @@ function App() {
         const { accountKey: resolvedKey } = resolveTokenRequestMeta(token, accountKey);
         const res = await axios.get(`${API_BASE}/users/recovery`, {
           headers: { Authorization: `Bearer ${token}` },
+          timeout: LOGIN_REQUEST_TIMEOUT_MS,
           ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
           ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
         });
@@ -1714,6 +1719,7 @@ function App() {
       try {
         const res = await axios.get(`${API_BASE}/users/2fa/accounts`, {
           headers: { Authorization: `Bearer ${token}` },
+          timeout: LOGIN_REQUEST_TIMEOUT_MS,
           ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
           ...(suppressSessionExpired ? { _suppressSessionExpiredCallback: true } : {}),
         });
@@ -3556,10 +3562,16 @@ function App() {
     const reqSeq = ++profileReqSeqRef.current;
     setLoading(true);
     try {
+      const { accountKey: resolvedKey } = resolveTokenRequestMeta(token);
+      const reqConfig = {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: LOGIN_REQUEST_TIMEOUT_MS,
+        ...(resolvedKey ? { _accountKey: resolvedKey } : {}),
+      };
       const [meRes, settingsRes, recoveryRes] = await Promise.all([
-        axios.get(`${API_BASE}/users/me`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`${API_BASE}/users/settings`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`${API_BASE}/users/recovery`, { headers: { Authorization: `Bearer ${token}` } })
+        axios.get(`${API_BASE}/users/me`, reqConfig),
+        axios.get(`${API_BASE}/users/settings`, reqConfig),
+        axios.get(`${API_BASE}/users/recovery`, reqConfig)
       ]);
 
       if (reqSeq !== profileReqSeqRef.current || !isTokenStillActive(token)) {
