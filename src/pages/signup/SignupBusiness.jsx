@@ -299,7 +299,6 @@ const SignupBusiness = () => {
                   </div>
                   <div className="signup-inputs-container">
                     <div className="input-group"><input type="text" name="businessName" value={formData.businessName} onChange={handleInputChange} required placeholder=" " /><label>Business Name</label></div>
-                    <div className="input-group"><input type="text" name="registrationNumber" value={formData.registrationNumber} onChange={handleInputChange} required placeholder=" " /><label>Business ID Number</label></div>
                   </div>
                   <div className="auth-actions">
                     <button type="button" className="text-btn" onClick={() => setView('signup-selection')}>Back</button>

@@ -142,6 +142,7 @@ import {
   sendParentOtp as sendParentOtpRequest,
   verifyParentOtp as verifyParentOtpRequest,
 } from './services/parentOtp';
+import { buildBusinessRegistrationPayload } from './services/businessSignup';
 import {
   LOGIN_REQUEST_TIMEOUT_MS,
   buildAccountUserDataFromLogin,
@@ -3119,7 +3120,7 @@ function App() {
     setLoading(true);
     setError('');
 
-    const payload = {
+    let payload = {
       username: formData.username,
       password: formData.password,
       mode: signupType === 'CHILD' ? 'PERSONAL' : signupType,
@@ -3134,23 +3135,12 @@ function App() {
     }
 
     if (signupType === 'BUSINESS') {
-      payload.accountType = 'BUSINESS';
-      payload.businessFlow = businessSignupType;
-      payload.ownerFirstName = formData.firstName;
-      payload.ownerLastName = formData.lastName;
-      payload.businessName = formData.businessName;
-      payload.registrationNumber = formData.registrationNumber;
-      payload.domain = 'bnxmail.com';
-      if (businessSignupType === 'primary') {
-        payload.businessSize = primaryBusinessData.size; // 'small' or 'large'
-        payload.gstin = primaryBusinessData.gstin;
-        // The newly added detailed fields:
-        payload.businessType = onboardingData.businessType;
-        payload.industry = onboardingData.industry;
-        payload.companySize = onboardingData.companySize;
-        payload.businessWebsite = onboardingData.businessWebsite;
-        payload.businessAddress = onboardingData.businessAddress;
-      }
+      payload = buildBusinessRegistrationPayload(payload, {
+        businessFlow: businessSignupType,
+        formData,
+        primaryBusinessData,
+        onboardingData,
+      });
     }
 
     try {
