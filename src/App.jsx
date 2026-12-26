@@ -35,6 +35,7 @@ import ForgotPasswordOtp from './pages/auth/ForgotPasswordOtp';
 import ForgotPasswordReset from './pages/auth/ForgotPasswordReset';
 import Verifying from './pages/auth/Verifying';
 import LegalPrivacy from './pages/auth/LegalPrivacy';
+import LandingPage from './pages/LandingPage';
 
 import SignupSelection from './pages/signup/SignupSelection';
 import SignupProfile from './pages/signup/SignupProfile';
@@ -196,6 +197,14 @@ const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8080/api';
 const LEGAL_ROUTES = new Set(['/privacy', '/privacy-policy', '/terms-and-conditions']);
 const DASHBOARD_ROUTES = new Set(['/dashboard', '/security', '/settings', '/activity']);
 
+const isRootLandingPath = (pathname = window.location.pathname, search = window.location.search) => {
+  if (pathname !== '/') return false;
+  const params = new URLSearchParams(search);
+  const refId = params.get('reference_id') || params.get('verification_id');
+  const cid = params.get('client_id') || params.get('clientId');
+  return !refId && !cid;
+};
+
 const safeJsonParseUser = (raw) => {
   if (!raw) return null;
   try {
@@ -207,6 +216,7 @@ const safeJsonParseUser = (raw) => {
 
 const getInitialAuthInitializing = () => {
   if (LEGAL_ROUTES.has(window.location.pathname)) return false;
+  if (isRootLandingPath()) return false;
   const params = new URLSearchParams(window.location.search);
   const refId = params.get('reference_id') || params.get('verification_id');
   const cid = params.get('client_id') || params.get('clientId');
@@ -228,6 +238,7 @@ const getInitialAuthInitializing = () => {
 const getInitialView = () => {
   if (window.location.pathname === '/privacy' || window.location.pathname === '/privacy-policy') return 'legal-privacy';
   if (window.location.pathname === '/terms-and-conditions') return 'legal-terms';
+  if (isRootLandingPath()) return 'login-email';
   
   const params = new URLSearchParams(window.location.search);
   const refId = params.get('reference_id') || params.get('verification_id');
@@ -472,26 +483,42 @@ function App() {
     }, 3500);
   };
 
+  const legalReturnPathRef = useRef('/login');
+
   const showLegalPage = (documentKey) => {
     const path = documentKey === 'privacy' ? '/privacy-policy' : '/terms-and-conditions';
+    if (!LEGAL_ROUTES.has(window.location.pathname)) {
+      legalReturnPathRef.current = window.location.pathname === '/' && isRootLandingPath() ? '/' : '/login';
+    }
     if (oauthParamsRef.current?.clientId) {
       saveOAuthParamsToSession(oauthParamsRef.current);
     }
-    window.history.pushState({}, '', path);
+    navigate(path);
     setError('');
     setView(`legal-${documentKey}`);
   };
 
   const leaveLegalPage = () => {
     const search = buildOAuthSearchString(oauthParamsRef.current);
-    window.history.pushState({}, '', `/${search}`);
     if (oauthParamsRef.current?.clientId) {
+      navigate(`/login${search}`);
       resetCliksAppSelectionFlow();
       const storedAccounts = readStoredAccounts();
       setView(storedAccounts.length > 0 ? 'account-selection' : 'login-email');
       return;
     }
-    setView(accessToken || localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN) ? 'dashboard' : 'login-email');
+    if (accessToken || localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN)) {
+      if (legalReturnPathRef.current === '/') {
+        navigate('/');
+        return;
+      }
+      navigate('/dashboard');
+      setView('dashboard');
+      return;
+    }
+    const targetPath = legalReturnPathRef.current === '/' ? '/' : `/login${search}`;
+    navigate(targetPath);
+    setView('login-email');
   };
 
   useEffect(() => {
@@ -640,8 +667,8 @@ function App() {
       setView('login-email');
     }
 
-    if (window.location.pathname !== '/' && !LEGAL_ROUTES.has(window.location.pathname)) {
-      navigate(`/${search}`, { replace: true });
+    if (window.location.pathname !== '/login' && !LEGAL_ROUTES.has(window.location.pathname)) {
+      navigate(`/login${search}`, { replace: true });
     }
   };
 
@@ -750,7 +777,7 @@ function App() {
           authManager.cancelPendingRequests('Logged out in another tab');
           resetInMemoryUserState();
           setView('login-email');
-          navigate(`/${buildOAuthSearchString(oauthParamsRef.current)}`, { replace: true });
+          navigate(`/login${buildOAuthSearchString(oauthParamsRef.current)}`, { replace: true });
         }
         return;
       }
@@ -812,8 +839,8 @@ function App() {
     if (shouldShowBusinessOnboarding(profile)) {
       setOnboardingStep(1);
       setView('signup-business-onboarding');
-      if (window.location.pathname !== '/') {
-        navigate(`/${buildOAuthSearchString(oauthContext)}`, { replace: true });
+      if (window.location.pathname !== '/login' && window.location.pathname !== '/') {
+        navigate(`/login${buildOAuthSearchString(oauthContext)}`, { replace: true });
       }
     } else {
       setView('dashboard');
@@ -1119,8 +1146,8 @@ function App() {
     const effectiveStoredToken = storedToken || restorableFallbackAccount?.token || '';
     const effectiveRefreshToken = storedRefreshToken || restorableFallbackAccount?.refreshToken || '';
 
-    // 2. Regular Session Restoration
-    if ((effectiveStoredToken || effectiveRefreshToken) && effectiveStoredUserRaw && !refId && !parsedOAuth.clientId) {
+    // 2. Regular Session Restoration (skip on public landing page '/')
+    if ((effectiveStoredToken || effectiveRefreshToken) && effectiveStoredUserRaw && !refId && !parsedOAuth.clientId && !isRootLandingPath(window.location.pathname, window.location.search)) {
       const validateAndRestore = async () => {
         try {
           let parsedUser = null;
@@ -2107,7 +2134,7 @@ function App() {
     setError('');
     const email = profileData?.email || formData.identifier;
     setFormData(prev => ({ ...prev, identifier: email }));
-    navigate(`/${buildOAuthSearchString(oauthParamsRef.current)}`);
+    navigate(`/login${buildOAuthSearchString(oauthParamsRef.current)}`);
     handleForgotPasswordClickWithEmail(email);
   };
 
@@ -3051,7 +3078,7 @@ function App() {
         syncAuthenticatedAccountMetadata(accessToken, { profile: refreshedProfile });
         setOnboardingStep(1);
         setView('dashboard');
-        if (window.location.pathname === '/') navigate('/dashboard');
+        if (window.location.pathname === '/' || window.location.pathname === '/login') navigate('/dashboard');
       }
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to complete business profile onboarding.');
@@ -3697,7 +3724,7 @@ function App() {
     setUseSavedAccount(false);
     setError('');
     setView('login-email');
-    navigate(`/${buildOAuthSearchString(oauthParamsRef.current)}`, { replace: true });
+    navigate(`/login${buildOAuthSearchString(oauthParamsRef.current)}`, { replace: true });
   };
 
   const fetchFullProfile = async (token) => {
@@ -3783,7 +3810,7 @@ function App() {
     setView('login-email');
     setUseSavedAccount(false);
     setFormData(prev => ({ ...prev, identifier: '', password: '', otp: '' }));
-    navigate(`/${buildOAuthSearchString(oauthParamsRef.current)}`);
+    navigate(`/login${buildOAuthSearchString(oauthParamsRef.current)}`);
   };
 
   const handleBackToDashboard = async () => {
@@ -4028,6 +4055,35 @@ function App() {
     authLogo, cliksBusinessLogo, cliksLogo, bitToolLogo,
   };
 
+  const authFlowElement =
+    view === 'account-selection' ? <AccountSelection /> :
+    view === 'verifying' ? <Verifying /> :
+    view === 'login-2fa' ? <Login2FA /> :
+    view === 'legal-privacy' ? <LegalPrivacy /> :
+    view === 'legal-terms' ? <LegalPrivacy /> :
+    view.startsWith('forgot') ? (
+      view === 'forgot-password-identifier' ? <ForgotPasswordIdentifier /> :
+      view === 'forgot-password-options' ? <ForgotPasswordOptions /> :
+      view === 'forgot-password-otp' ? <ForgotPasswordOtp /> :
+      <ForgotPasswordReset />
+    ) : view.startsWith('signup') ? (
+      view === 'signup-selection' ? <SignupSelection /> :
+      view === 'signup-profile' ? <SignupProfile /> :
+      view === 'signup-business' ? <SignupBusiness /> :
+      view === 'signup-business-onboarding' ? <SignupBusinessOnboarding /> :
+      view === 'signup-child' ? <SignupChild /> :
+      view === 'signup-parent-verify' ? <SignupParentVerify /> :
+      view === 'signup-mail' ? <SignupMail /> :
+      view === 'signup-mobile-verify' ? <SignupMobileVerify /> :
+      <SignupPasswordSetup />
+    ) : view === 'restoring' ? (
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', minHeight: '300px' }}>
+        <RefreshCw className="spin" size={24} color="#64748b" />
+      </div>
+    ) : <LoginView />;
+
+  const showLandingAtRoot = isRootLandingPath(location.pathname, location.search);
+
   return (
     <AppContext.Provider value={contextValue}>
       <Routes>
@@ -4038,28 +4094,16 @@ function App() {
           <Route path="/activity" element={<ActivityTab />} />
         </Route>
 
+        {showLandingAtRoot && <Route path="/" element={<LandingPage />} />}
+
         <Route element={<AuthLayout />}>
           {/* Auth Routes */}
-          <Route path="/" element={view === 'account-selection' ? <AccountSelection /> : view === 'verifying' ? <Verifying /> : view === 'login-2fa' ? <Login2FA /> : view === 'legal-privacy' ? <LegalPrivacy /> : view === 'legal-terms' ? <LegalPrivacy /> : view.startsWith('forgot') ? (
-            view === 'forgot-password-identifier' ? <ForgotPasswordIdentifier /> :
-            view === 'forgot-password-options' ? <ForgotPasswordOptions /> :
-            view === 'forgot-password-otp' ? <ForgotPasswordOtp /> :
-            <ForgotPasswordReset />
-          ) : view.startsWith('signup') ? (
-            view === 'signup-selection' ? <SignupSelection /> :
-            view === 'signup-profile' ? <SignupProfile /> :
-            view === 'signup-business' ? <SignupBusiness /> :
-            view === 'signup-business-onboarding' ? <SignupBusinessOnboarding /> :
-            view === 'signup-child' ? <SignupChild /> :
-            view === 'signup-parent-verify' ? <SignupParentVerify /> :
-            view === 'signup-mail' ? <SignupMail /> :
-            view === 'signup-mobile-verify' ? <SignupMobileVerify /> :
-            <SignupPasswordSetup />
-          ) : view === 'restoring' ? (
-            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100%', minHeight: '300px' }}>
-              <RefreshCw className="spin" size={24} color="#64748b" />
-            </div>
-          ) : <LoginView />} />
+          {!showLandingAtRoot && <Route path="/" element={authFlowElement} />}
+          <Route path="/login" element={authFlowElement} />
+          <Route path="/verification-complete" element={authFlowElement} />
+          <Route path="/privacy" element={<LegalPrivacy />} />
+          <Route path="/privacy-policy" element={<LegalPrivacy />} />
+          <Route path="/terms-and-conditions" element={<LegalPrivacy />} />
         </Route>
       </Routes>
     </AppContext.Provider>

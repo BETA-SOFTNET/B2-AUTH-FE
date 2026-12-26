@@ -33,7 +33,7 @@ const DashboardLayout = () => {
   useEffect(() => {
     if (isAuthInitializing) return;
     if (!accessToken) {
-      navigate(`/${buildOAuthSearchString(oauthParams)}`, { replace: true });
+      navigate(`/login${buildOAuthSearchString(oauthParams)}`, { replace: true });
     }
   }, [accessToken, isAuthInitializing, navigate, oauthParams]);
 
